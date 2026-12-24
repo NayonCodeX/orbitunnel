@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OrbiTunnel" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#05081A</item>
+        <item name="android:colorAccent">#00E5C7</item>
+        <item name="android:statusBarColor">#05081A</item>
+        <item name="android:navigationBarColor">#05081A</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
