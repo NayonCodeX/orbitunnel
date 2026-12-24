@@ -1,0 +1,39 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+android {
+    namespace 'com.nayoncodex.orbitunnel'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.nayoncodex.orbitunnel'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug { minifyEnabled false }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    lint {
+        abortOnError true
+        checkReleaseBuilds true
+        warning 'MissingTranslation', 'HardcodedText', 'ContentDescription', 'RtlHardcoded'
+    }
+}
+dependencies {
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
+    // Maintained JSch fork (BSD-3-Clause) — real SSH client core.
+    implementation 'com.github.mwiede:jsch:0.2.26'
+    testImplementation 'junit:junit:4.13.2'
+}
