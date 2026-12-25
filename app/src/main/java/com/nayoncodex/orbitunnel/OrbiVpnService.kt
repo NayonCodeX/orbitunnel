@@ -10,17 +10,14 @@ import android.os.Build
 import kotlin.concurrent.thread
 
 /**
- * Runs the tunnel core in the foreground.
- *
- * Honest scope (v1): the SSH core opens a real encrypted SSH session and a
- * local SOCKS5 proxy (127.0.0.1). The VpnService permission flow is wired so
- * system-wide TUN routing can be added with a native core later; until then
- * we deliberately do NOT establish a TUN interface, because a TUN without a
- * packet forwarder would black-hole the phone's traffic.
+ * Runs the tunnel core in the foreground and routes the whole phone through
+ * it: TUN interface -> hev-socks5-tunnel -> local SOCKS5 -> SSH/Xray core.
+ * Our own package is excluded from the TUN so core sockets never loop.
  */
 class OrbiVpnService : VpnService() {
 
     @Volatile private var core: TunnelCore? = null
+    @Volatile private var tunFd: android.os.ParcelFileDescriptor? = null
     @Volatile private var worker: Thread? = null
     @Volatile private var stopRequested = false
 
@@ -61,7 +58,8 @@ class OrbiVpnService : VpnService() {
                 try {
                     val newCore = coreFor(server.protocol)
                     core = newCore
-                    newCore.connect(server, prefs.socksPort, prefs)
+                    newCore.connect(server, prefs.socksPort, prefs, this)
+                    startTun(server, prefs)
                     lastError = null
                     TunnelManager.update(
                         TunnelStatus(
@@ -74,7 +72,7 @@ class OrbiVpnService : VpnService() {
                     )
                     updateNotification("কানেক্টেড — ${server.name} (${server.protocol.label})")
                     // Watchdog: if the session drops, reconnect or report.
-                    while (!stopRequested && newCore.isAlive) {
+                    while (!stopRequested && newCore.isAlive && tunAlive()) {
                         Thread.sleep(2_000)
                     }
                     if (!stopRequested) {
@@ -92,9 +90,8 @@ class OrbiVpnService : VpnService() {
                     lastError = e.message ?: "কানেক্ট ব্যর্থ"
                     LogStore.add("ত্রুটি: $lastError")
                     try { core?.disconnect() } catch (_: Exception) {}
-                    if (!stopRequested && attempt < maxAttempts &&
-                        server.protocol == Protocol.SSH
-                    ) {
+                    stopTun()
+                    if (!stopRequested && attempt < maxAttempts) {
                         TunnelManager.update(
                             TunnelStatus(TunnelState.CONNECTING, server = server, message = "আবার চেষ্টা হচ্ছে ($attempt/$maxAttempts)…")
                         )
@@ -113,6 +110,7 @@ class OrbiVpnService : VpnService() {
                     )
                 )
             }
+            stopTun()
             core = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -125,6 +123,7 @@ class OrbiVpnService : VpnService() {
             TunnelManager.status.copy(state = TunnelState.DISCONNECTING, message = "বন্ধ হচ্ছে…")
         )
         thread(name = "orbitunnel-stop") {
+            stopTun()
             try { core?.disconnect() } catch (_: Exception) {}
             core = null
             if (userInitiated) LogStore.add("ব্যবহারকারী টানেল বন্ধ করেছেন")
@@ -143,9 +142,49 @@ class OrbiVpnService : VpnService() {
 
     override fun onDestroy() {
         stopRequested = true
+        stopTun()
         try { core?.disconnect() } catch (_: Exception) {}
         core = null
         super.onDestroy()
+    }
+
+
+    private fun tunAlive(): Boolean = try {
+        tunFd != null && hev.htproxy.TProxyService.TProxyIsRunning()
+    } catch (e: Throwable) { false }
+
+    /** Establishes TUN and starts hev-socks5-tunnel feeding the local SOCKS5. */
+    private fun startTun(server: ServerConfig, prefs: Prefs) {
+        stopTun()
+        val dns = server.customDns.ifBlank { prefs.customDns }.ifBlank { "8.8.8.8" }
+        val builder = Builder()
+            .setSession("OrbiTunnel — ${server.name}")
+            .setMtu(8500)
+            .addAddress("198.18.0.1", 32)
+            .addRoute("0.0.0.0", 0)
+            .addDnsServer(dns)
+        try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
+        val fd = builder.establish()
+            ?: throw IllegalStateException("VPN TUN তৈরি হয়নি — অনুমতি আবার দিন")
+        tunFd = fd
+        val configFile = java.io.File(filesDir, "hev.yml")
+        configFile.writeText(XrayConfig.hevConfig(prefs.socksPort))
+        val started = try {
+            hev.htproxy.TProxyService.TProxyStartService(configFile.absolutePath, fd.fd)
+        } catch (e: Throwable) {
+            throw IllegalStateException("TUN কোর লোড হয়নি এই ডিভাইসে: ${e.message}")
+        }
+        if (!started) {
+            stopTun()
+            throw IllegalStateException("TUN ফরওয়ার্ডার চালু হয়নি")
+        }
+        LogStore.add("TUN চালু — পুরো ফোনের ট্রাফিক টানেলে যাচ্ছে (DNS $dns)")
+    }
+
+    private fun stopTun() {
+        try { hev.htproxy.TProxyService.TProxyStopService() } catch (_: Throwable) {}
+        try { tunFd?.close() } catch (_: Exception) {}
+        tunFd = null
     }
 
     private fun buildNotification(text: String): Notification {

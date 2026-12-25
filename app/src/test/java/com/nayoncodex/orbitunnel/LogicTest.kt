@@ -146,3 +146,70 @@ class LogicTest {
         assertFalse(Logic.isNewer(1, 1))
     }
 }
+
+class XrayConfigTest {
+    private fun trojan(net: String) = ServerConfig(
+        name = "T", host = "fr.example.site", port = 2053,
+        password = "uuid-1", protocol = Protocol.TROJAN,
+        sni = "fr.example.site", network = net,
+        path = "/xhttp", hostHeader = "fr.example.site", serviceName = "grpc"
+    )
+
+    @Test fun trojanWsGrpcXhttpConfigs() {
+        for (net in listOf("ws", "grpc", "xhttp", "tcp")) {
+            val json = XrayConfig.build(trojan(net), 1080, "8.8.8.8")
+            val parsed = JsonParser(json).parse() as Map<*, *>
+            val outbounds = parsed["outbounds"] as List<*>
+            val proxy = outbounds[0] as Map<*, *>
+            assertEquals("trojan", proxy["protocol"])
+            val stream = proxy["streamSettings"] as Map<*, *>
+            assertEquals(net, stream["network"])
+            assertEquals("tls", stream["security"])
+        }
+        assertTrue(XrayConfig.build(trojan("ws"), 1080, "").contains("wsSettings"))
+        assertTrue(XrayConfig.build(trojan("grpc"), 1080, "").contains("serviceName"))
+        assertTrue(XrayConfig.build(trojan("xhttp"), 1080, "").contains("xhttpSettings"))
+    }
+
+    @Test fun vlessVmessSsConfigs() {
+        val vless = trojan("tcp").copy(protocol = Protocol.VLESS, flow = "xtls-rprx-vision")
+        assertTrue(XrayConfig.build(vless, 1080, "").contains("xtls-rprx-vision"))
+        val vmess = trojan("ws").copy(protocol = Protocol.VMESS, security = "tls")
+        assertTrue(XrayConfig.build(vmess, 1080, "").contains("\"vmess\""))
+        val ss = trojan("tcp").copy(
+            protocol = Protocol.SHADOWSOCKS, encryptionMethod = "aes-256-gcm", security = "none")
+        val ssJson = XrayConfig.build(ss, 1080, "")
+        assertTrue(ssJson.contains("shadowsocks") && ssJson.contains("aes-256-gcm"))
+        JsonParser(ssJson).parse()
+    }
+
+    @Test fun shareLinks() {
+        val trojan = Logic.parseShareLink(
+            "trojan://uuid-1@fr.example.site:2053?security=tls&type=ws&host=fr.example.site&path=%2F&sni=fr.example.site#My%20Server")
+        assertNotNull(trojan)
+        assertEquals(Protocol.TROJAN, trojan!!.protocol)
+        assertEquals("ws", trojan.network)
+        assertEquals("My Server", trojan.name)
+        val grpc = Logic.parseShareLink(
+            "trojan://uuid-1@fr.example.site:2053?mode=gun&security=tls&type=grpc&serviceName=grpc&sni=fr.example.site#g")
+        assertEquals("grpc", grpc!!.serviceName)
+        val vless = Logic.parseShareLink(
+            "vless://uuid-2@h.example.com:443?security=reality&pbk=KEY123&sid=ab&type=tcp&flow=xtls-rprx-vision#v")
+        assertEquals("reality", vless!!.security)
+        assertEquals("KEY123", vless.publicKey)
+        val ssPlain = Logic.parseShareLink("ss://aes-256-gcm:pass123@h.example.com:8388#ss1")
+        assertEquals(Protocol.SHADOWSOCKS, ssPlain!!.protocol)
+        assertEquals("pass123", ssPlain.password)
+        val vmessJson = """{"v":"2","ps":"VM","add":"h.example.com","port":"443","id":"uuid-3","aid":"0","net":"ws","host":"cdn.example.com","path":"/vm","tls":"tls"}"""
+        val b64 = java.util.Base64.getEncoder().encodeToString(vmessJson.toByteArray())
+        val vmess = Logic.parseShareLink("vmess://$b64")
+        assertEquals(Protocol.VMESS, vmess!!.protocol)
+        assertEquals("/vm", vmess.path)
+        assertEquals(2, Logic.parseShareLinks("trojan://u@h.com:443#a\nss://aes-128-gcm:p@h.com:8388#b").size)
+    }
+
+    @Test fun hevConfig() {
+        val yaml = XrayConfig.hevConfig(1080)
+        assertTrue(yaml.contains("port: 1080") && yaml.contains("198.18.0.1"))
+    }
+}

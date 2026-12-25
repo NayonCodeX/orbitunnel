@@ -32,7 +32,19 @@ data class ServerConfig(
     val udpGwPort: Int = 0,              // UDPGW port (e.g. 7300)
     val customDns: String = "",          // custom DNS server
     val expiryDate: String = "",         // yyyy-MM-dd, empty = no expiry
-    val lockHash: String = ""            // SHA-256(salt:password) when config locked
+    val lockHash: String = "",           // SHA-256(salt:password) when config locked
+    // Xray transport fields (v1.1.0 native core)
+    val network: String = "tcp",         // tcp | ws | grpc | xhttp | httpupgrade
+    val path: String = "",               // ws/xhttp path
+    val hostHeader: String = "",         // ws/xhttp Host header
+    val serviceName: String = "",        // grpc serviceName
+    val security: String = "",           // tls | none | reality (blank = default per protocol)
+    val flow: String = "",               // VLESS flow e.g. xtls-rprx-vision
+    val alterId: Int = 0,                // VMess alterId
+    val fingerprint: String = "",        // uTLS fingerprint e.g. chrome
+    val publicKey: String = "",          // REALITY public key
+    val shortId: String = "",            // REALITY short id
+    val allowInsecure: Boolean = false
 ) {
     fun endpoint(): String = "$host:$port"
     fun defaultPort(): Int = when (protocol) {
@@ -233,7 +245,18 @@ object Logic {
             sb.append("\"udpGwPort\": ").append(s.udpGwPort).append(", ")
             sb.append("\"customDns\": ").append(jsonString(s.customDns)).append(", ")
             sb.append("\"expiryDate\": ").append(jsonString(s.expiryDate)).append(", ")
-            sb.append("\"lockHash\": ").append(jsonString(s.lockHash))
+            sb.append("\"lockHash\": ").append(jsonString(s.lockHash)).append(", ")
+            sb.append("\"network\": ").append(jsonString(s.network)).append(", ")
+            sb.append("\"path\": ").append(jsonString(s.path)).append(", ")
+            sb.append("\"hostHeader\": ").append(jsonString(s.hostHeader)).append(", ")
+            sb.append("\"serviceName\": ").append(jsonString(s.serviceName)).append(", ")
+            sb.append("\"security\": ").append(jsonString(s.security)).append(", ")
+            sb.append("\"flow\": ").append(jsonString(s.flow)).append(", ")
+            sb.append("\"alterId\": ").append(s.alterId).append(", ")
+            sb.append("\"fingerprint\": ").append(jsonString(s.fingerprint)).append(", ")
+            sb.append("\"publicKey\": ").append(jsonString(s.publicKey)).append(", ")
+            sb.append("\"shortId\": ").append(jsonString(s.shortId)).append(", ")
+            sb.append("\"allowInsecure\": ").append(s.allowInsecure)
             sb.append("}")
         }
         if (servers.isNotEmpty()) sb.append("\n  ")
@@ -297,11 +320,135 @@ object Logic {
                 udpGwPort = intField(map, "udpGwPort"),
                 customDns = str("customDns"),
                 expiryDate = str("expiryDate"),
-                lockHash = str("lockHash")
+                lockHash = str("lockHash"),
+                network = str("network").ifBlank { "tcp" },
+                path = str("path"),
+                hostHeader = str("hostHeader"),
+                serviceName = str("serviceName"),
+                security = str("security"),
+                flow = str("flow"),
+                alterId = intField(map, "alterId"),
+                fingerprint = str("fingerprint"),
+                publicKey = str("publicKey"),
+                shortId = str("shortId"),
+                allowInsecure = map["allowInsecure"] == true
             )
             if (server.host.isNotBlank()) result.add(server)
         }
         return result
+    }
+
+
+    // ---------- Share links: trojan:// vless:// vmess:// ss:// ----------
+
+    /** Parses one share link per line; returns servers found (possibly empty). */
+    fun parseShareLinks(text: String): List<ServerConfig> =
+        text.lines().mapNotNull { parseShareLink(it.trim()) }
+
+    fun parseShareLink(link: String): ServerConfig? {
+        val lower = link.lowercase()
+        return try {
+            when {
+                lower.startsWith("trojan://") -> parseUriLink(link, Protocol.TROJAN)
+                lower.startsWith("vless://") -> parseUriLink(link, Protocol.VLESS)
+                lower.startsWith("vmess://") -> parseVmessLink(link)
+                lower.startsWith("ss://") -> parseSsLink(link)
+                else -> null
+            }
+        } catch (e: Exception) { null }
+    }
+
+    private fun urlDecode(s: String): String =
+        java.net.URLDecoder.decode(s, "UTF-8")
+
+    private fun parseUriLink(link: String, protocol: Protocol): ServerConfig? {
+        val uri = java.net.URI(link)
+        val host = uri.host ?: return null
+        val password = urlDecode(uri.rawUserInfo ?: return null)
+        val name = uri.rawFragment?.let { urlDecode(it) }?.ifBlank { null } ?: host
+        val q = mutableMapOf<String, String>()
+        uri.rawQuery?.split("&")?.forEach { pair ->
+            val kv = pair.split("=", limit = 2)
+            if (kv.size == 2) q[kv[0].lowercase()] = urlDecode(kv[1])
+        }
+        val type = (q["type"] ?: "tcp").lowercase()
+        return ServerConfig(
+            name = name, host = host,
+            port = if (uri.port > 0) uri.port else 443,
+            password = password, protocol = protocol,
+            sni = q["sni"] ?: "",
+            network = when (type) { "websocket" -> "ws"; else -> type },
+            path = q["path"] ?: "",
+            hostHeader = q["host"] ?: "",
+            serviceName = q["servicename"] ?: "",
+            security = (q["security"] ?: "").lowercase(),
+            flow = q["flow"] ?: "",
+            fingerprint = q["fp"] ?: "",
+            publicKey = q["pbk"] ?: "",
+            shortId = q["sid"] ?: "",
+            allowInsecure = q["allowinsecure"] == "1" || q["allowinsecure"] == "true"
+        )
+    }
+
+    private fun parseVmessLink(link: String): ServerConfig? {
+        val b64 = link.substringAfter("://").trim()
+        val json = String(base64DecodeLoose(b64), Charsets.UTF_8)
+        val map = JsonParser(json).parse() as? Map<*, *> ?: return null
+        fun str(k: String) = (map[k] as? String)?.trim() ?: ""
+        val host = str("add"); if (host.isBlank()) return null
+        val net = str("net").lowercase().ifBlank { "tcp" }
+        return ServerConfig(
+            name = str("ps").ifBlank { host }, host = host,
+            port = str("port").toIntOrNull() ?: 443,
+            password = str("id"), protocol = Protocol.VMESS,
+            sni = str("sni"),
+            network = when (net) { "websocket" -> "ws"; else -> net },
+            path = str("path"), hostHeader = str("host"),
+            serviceName = if (net == "grpc") str("path") else "",
+            security = str("tls").lowercase(),
+            alterId = str("aid").toIntOrNull() ?: 0,
+            fingerprint = str("fp")
+        )
+    }
+
+    private fun parseSsLink(link: String): ServerConfig? {
+        var rest = link.substringAfter("://")
+        val name = rest.substringAfter("#", "").let {
+            if (it.isBlank()) "" else urlDecode(it)
+        }
+        rest = rest.substringBefore("#").substringBefore("?")
+        val (method, password, host, port) = if (rest.contains("@")) {
+            val userInfo = rest.substringBeforeLast("@")
+            val hostPort = rest.substringAfterLast("@")
+            val decoded = if (userInfo.contains(":")) urlDecode(userInfo)
+                else String(base64DecodeLoose(userInfo), Charsets.UTF_8)
+            val m = decoded.substringBefore(":")
+            val pw = decoded.substringAfter(":", "")
+            val h = hostPort.substringBeforeLast(":").trim('[', ']')
+            val p = hostPort.substringAfterLast(":").toIntOrNull() ?: 8388
+            listOf(m, pw, h, p.toString())
+        } else {
+            val decoded = String(base64DecodeLoose(rest), Charsets.UTF_8)
+            // method:password@host:port
+            val at = decoded.lastIndexOf("@"); if (at < 0) return null
+            val cred = decoded.substring(0, at); val hp = decoded.substring(at + 1)
+            listOf(cred.substringBefore(":"), cred.substringAfter(":", ""),
+                hp.substringBeforeLast(":").trim('[', ']'),
+                (hp.substringAfterLast(":").toIntOrNull() ?: 8388).toString())
+        }
+        if (host.isBlank() || password.isEmpty()) return null
+        return ServerConfig(
+            name = name.ifBlank { host }, host = host, port = port.toInt(),
+            password = password, protocol = Protocol.SHADOWSOCKS,
+            encryptionMethod = method.ifBlank { "aes-256-gcm" },
+            security = "none"
+        )
+    }
+
+    fun base64DecodeLoose(s: String): ByteArray {
+        var t = s.trim().replace('-', '+').replace('_', '/')
+        while (t.length % 4 != 0) t += "="
+        return java.util.Base64.getDecoder().decode(t)
     }
 
     fun jsonString(value: String): String {

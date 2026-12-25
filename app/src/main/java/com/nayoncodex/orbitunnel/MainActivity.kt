@@ -430,9 +430,9 @@ class MainActivity : Activity() {
         val note = column(14).apply { background = card() }
         note.addView(text("কীভাবে কাজ করে", 15f, "#00E5C7", bold = true))
         note.addView(text(
-            "SSH সার্ভারে আসল এনক্রিপ্টেড টানেল খুলে ফোনে SOCKS5 প্রক্সি (127.0.0.1) চালু হয়। " +
-                "Trojan / VMess / VLESS / Shadowsocks কনফিগ সেভ ও ইমপোর্ট করা যায়, কিন্তু সেগুলোর নেটিভ কোর এখনো যুক্ত হয়নি — " +
-                "তাই ওই প্রোটোকলে কানেক্ট হবে না, ভুয়া \"কানেক্টেড\"ও দেখাবে না। পুরো ফোনের ট্রাফিক ঘোরাতে (TUN) নেটিভ কোর লাগবে, সেটা পরের ধাপ।",
+            "SSH ও Trojan / VMess / VLESS / Shadowsocks — সব প্রোটোকলেই আসল নেটিভ কোরে কানেক্ট হয় " +
+                "(Xray কোর), আর TUN দিয়ে পুরো ফোনের ট্রাফিক টানেলে যায়। SlowDNS/Payload ফিল্ড সেভ হয়, " +
+                "কিন্তু ওই মোডে কানেক্ট এখনো হয় না।",
             13f, "#C6D2F5"
         ))
         page.addView(note)
@@ -1042,6 +1042,17 @@ class MainActivity : Activity() {
             existing?.encryptionMethod ?: "", "aes-256-gcm"
         )
 
+        sectionTitle(form, "ট্রান্সপোর্ট (Xray)")
+        val networkInput = field(form, "Network (tcp/ws/grpc/xhttp)", existing?.network ?: "tcp", "ws")
+        val pathInput = field(form, "Path (ws/xhttp)", existing?.path ?: "", "/")
+        val hostHeaderInput = field(form, "Host Header", existing?.hostHeader ?: "")
+        val serviceNameInput = field(form, "gRPC Service Name", existing?.serviceName ?: "", "grpc")
+        val securityInput = field(form, "Security (tls/none/reality)", existing?.security ?: "", "tls")
+        val flowInput = field(form, "Flow (VLESS)", existing?.flow ?: "", "xtls-rprx-vision")
+        val fingerprintInput = field(form, "Fingerprint (uTLS)", existing?.fingerprint ?: "", "chrome")
+        val publicKeyInput = field(form, "REALITY Public Key", existing?.publicKey ?: "")
+        val shortIdInput = field(form, "REALITY Short ID", existing?.shortId ?: "")
+
         sectionTitle(form, "SlowDNS")
         val slowNsInput = field(form, "SlowDNS NS (Nameserver)", existing?.slowDnsNs ?: "", "ns.example.com")
         val slowServerInput = field(form, "SlowDNS DNS সার্ভার", existing?.slowDnsServer ?: "", "8.8.8.8")
@@ -1116,6 +1127,17 @@ class MainActivity : Activity() {
                     udpGwPort = udpGwInput.text.toString().toIntOrNull() ?: 0,
                     customDns = dnsInput.text.toString().trim(),
                     expiryDate = expiryInput.text.toString().trim(),
+                    network = networkInput.text.toString().trim().lowercase().ifBlank { "tcp" },
+                    path = pathInput.text.toString().trim(),
+                    hostHeader = hostHeaderInput.text.toString().trim(),
+                    serviceName = serviceNameInput.text.toString().trim(),
+                    security = securityInput.text.toString().trim().lowercase(),
+                    flow = flowInput.text.toString().trim(),
+                    alterId = existing?.alterId ?: 0,
+                    fingerprint = fingerprintInput.text.toString().trim(),
+                    publicKey = publicKeyInput.text.toString().trim(),
+                    shortId = shortIdInput.text.toString().trim(),
+                    allowInsecure = existing?.allowInsecure ?: false,
                     lockHash = when {
                         lockPassword.isNotEmpty() -> Logic.newLockHash(lockPassword)
                         existing != null -> servers.firstOrNull { it.id == existing.id }?.lockHash ?: ""
@@ -1159,7 +1181,7 @@ class MainActivity : Activity() {
                     }
                     1 -> {
                         val input = EditText(this).apply {
-                            hint = "JSON / লক করা কনফিগ পেস্ট করুন"
+                            hint = "trojan:// vless:// vmess:// ss:// লিংক বা JSON পেস্ট করুন"
                             minLines = 4
                             setTextColor(Color.WHITE)
                         }
@@ -1202,7 +1224,7 @@ class MainActivity : Activity() {
                 .show()
             return
         }
-        val incoming = Logic.serversFromJson(trimmed)
+        val incoming = Logic.parseShareLinks(trimmed).ifEmpty { Logic.serversFromJson(trimmed) }
         if (incoming.isEmpty()) {
             Toast.makeText(this, "সঠিক কনফিগ পাওয়া যায়নি", Toast.LENGTH_LONG).show()
             return

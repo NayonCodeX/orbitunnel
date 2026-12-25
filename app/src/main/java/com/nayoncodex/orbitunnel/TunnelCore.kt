@@ -47,16 +47,15 @@ object TunnelManager {
 }
 
 /**
- * Pluggable tunnel core. v1 ships a real SSH core (JSch) that opens a local
- * SOCKS5 proxy. Trojan/VLESS need a native core (sing-box/Xray) which is not
- * bundled yet — those cores fail honestly instead of faking a connection.
- * System-wide TUN routing also needs that native core (tun2socks); the
- * VpnService permission flow is in place so it can be added without UI changes.
+ * Pluggable tunnel core. SSH runs on JSch; Trojan/VMess/VLESS/Shadowsocks run
+ * on the native Xray core (AndroidLibXrayLite libv2ray.aar, LGPL-3.0).
+ * Both expose a local SOCKS5 proxy; OrbiVpnService feeds the system TUN into
+ * it via hev-socks5-tunnel, so the whole phone is routed.
  */
 interface TunnelCore {
     val protocol: Protocol
     /** Blocking connect; throws with a user-readable message on failure. */
-    fun connect(server: ServerConfig, socksPort: Int, prefs: Prefs)
+    fun connect(server: ServerConfig, socksPort: Int, prefs: Prefs, context: android.content.Context)
     fun disconnect()
     val isAlive: Boolean
 }
@@ -64,18 +63,63 @@ interface TunnelCore {
 fun coreFor(protocol: Protocol): TunnelCore = when (protocol) {
     Protocol.SSH -> SshCore()
     Protocol.TROJAN, Protocol.VMESS, Protocol.VLESS, Protocol.SHADOWSOCKS ->
-        UnsupportedCore(protocol)
+        XrayCore(protocol)
 }
 
-class UnsupportedCore(override val protocol: Protocol) : TunnelCore {
-    override val isAlive: Boolean = false
-    override fun connect(server: ServerConfig, socksPort: Int, prefs: Prefs) {
-        throw IllegalStateException(
-            "${protocol.label} কোর এখনো যুক্ত হয়নি — এই ভার্সনে SSH টানেল কাজ করে। " +
-                "কনফিগ সেভ আছে, কোর এলে সরাসরি চলবে।"
-        )
+/** Native Xray core via libv2ray (AndroidLibXrayLite). */
+class XrayCore(override val protocol: Protocol) : TunnelCore {
+    @Volatile private var controller: libv2ray.CoreController? = null
+    private val running = AtomicBoolean(false)
+
+    override val isAlive: Boolean
+        get() = running.get() && controller?.isRunning == true
+
+    override fun connect(
+        server: ServerConfig, socksPort: Int, prefs: Prefs,
+        context: android.content.Context
+    ) {
+        disconnect()
+        val dns = server.customDns.ifBlank { prefs.customDns }
+        val config = try {
+            XrayConfig.build(server, socksPort, dns)
+        } catch (e: Exception) {
+            throw IllegalStateException("কনফিগ তৈরি ব্যর্থ: ${e.message}")
+        }
+        LogStore.add("${protocol.label} কোর চালু হচ্ছে: ${server.endpoint()} (${server.network})")
+        try {
+            val envDir = java.io.File(context.filesDir, "xray").apply { mkdirs() }
+            libv2ray.Libv2ray.initCoreEnv(envDir.absolutePath, "")
+            LogStore.add("Xray কোর ভার্সন: ${libv2ray.Libv2ray.checkVersionX()}")
+            val ctrl = libv2ray.Libv2ray.newCoreController(object : libv2ray.CoreCallbackHandler {
+                override fun startup(): Long = 0
+                override fun shutdown(): Long = 0
+                override fun onEmitStatus(code: Long, message: String?): Long {
+                    if (!message.isNullOrBlank()) LogStore.add("Xray: $message")
+                    return 0
+                }
+            })
+            controller = ctrl
+            ctrl.startLoop(config, 0)
+        } catch (e: UnsatisfiedLinkError) {
+            throw IllegalStateException("নেটিভ কোর লোড হয়নি এই ডিভাইসে: ${e.message}")
+        } catch (e: Exception) {
+            try { controller?.stopLoop() } catch (_: Exception) {}
+            controller = null
+            throw IllegalStateException("${protocol.label} কানেক্ট ব্যর্থ: ${e.message}")
+        }
+        if (controller?.isRunning != true) {
+            controller = null
+            throw IllegalStateException("${protocol.label} কোর চালু হয়নি — সার্ভার তথ্য দেখুন")
+        }
+        running.set(true)
+        LogStore.add("${protocol.label} কানেক্ট হয়েছে। SOCKS5: 127.0.0.1:$socksPort")
     }
-    override fun disconnect() {}
+
+    override fun disconnect() {
+        running.set(false)
+        try { controller?.stopLoop() } catch (_: Exception) {}
+        controller = null
+    }
 }
 
 /** TOFU host-key check: first connect pins the fingerprint, changes are rejected. */
@@ -131,7 +175,7 @@ class SshCore : TunnelCore {
     override val isAlive: Boolean
         get() = running.get() && session?.isConnected == true
 
-    override fun connect(server: ServerConfig, socksPort: Int, prefs: Prefs) {
+    override fun connect(server: ServerConfig, socksPort: Int, prefs: Prefs, context: android.content.Context) {
         disconnect()
         LogStore.add("SSH কানেক্ট হচ্ছে: ${server.username}@${server.endpoint()}")
         val jsch = JSch()
