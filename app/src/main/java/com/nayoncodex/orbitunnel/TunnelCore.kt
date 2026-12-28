@@ -55,7 +55,7 @@ object TunnelManager {
 interface TunnelCore {
     val protocol: Protocol
     /** Blocking connect; throws with a user-readable message on failure. */
-    fun connect(server: ServerConfig, socksPort: Int, prefs: Prefs, context: android.content.Context)
+    fun connect(server: ServerConfig, socksPort: Int, prefs: Prefs, context: android.content.Context, timeoutMs: Int = 20_000)
     fun disconnect()
     val isAlive: Boolean
 }
@@ -76,7 +76,7 @@ class XrayCore(override val protocol: Protocol) : TunnelCore {
 
     override fun connect(
         server: ServerConfig, socksPort: Int, prefs: Prefs,
-        context: android.content.Context
+        context: android.content.Context, timeoutMs: Int
     ) {
         disconnect()
         val dns = server.customDns.ifBlank { prefs.customDns }
@@ -106,6 +106,21 @@ class XrayCore(override val protocol: Protocol) : TunnelCore {
             try { controller?.stopLoop() } catch (_: Exception) {}
             controller = null
             throw IllegalStateException("${protocol.label} কানেক্ট ব্যর্থ: ${e.message}")
+        }
+        // Wait until the local SOCKS inbound actually accepts (bounded by timeout).
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var socksReady = false
+        while (System.currentTimeMillis() < deadline) {
+            if (controller?.isRunning != true) break
+            try {
+                java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", socksPort), 500) }
+                socksReady = true; break
+            } catch (_: Exception) { Thread.sleep(250) }
+        }
+        if (!socksReady) {
+            try { controller?.stopLoop() } catch (_: Exception) {}
+            controller = null
+            throw IllegalStateException("${protocol.label} কোর সময়মতো চালু হয়নি — সার্ভার/নেটওয়ার্ক দেখুন")
         }
         if (controller?.isRunning != true) {
             controller = null
@@ -175,21 +190,22 @@ class SshCore : TunnelCore {
     override val isAlive: Boolean
         get() = running.get() && session?.isConnected == true
 
-    override fun connect(server: ServerConfig, socksPort: Int, prefs: Prefs, context: android.content.Context) {
+    override fun connect(server: ServerConfig, socksPort: Int, prefs: Prefs, context: android.content.Context, timeoutMs: Int) {
         disconnect()
-        LogStore.add("SSH কানেক্ট হচ্ছে: ${server.username}@${server.endpoint()}")
+        LogStore.add("SSH কানেক্ট হচ্ছে: ${server.username}@${server.endpoint()} (${Engines.describe(server)})")
         val jsch = JSch()
         val repository = TofuHostKeyRepository(prefs, server.host, server.port)
         jsch.hostKeyRepository = repository
         val newSession = jsch.getSession(server.username, server.host, server.port)
+        Engines.socketFactoryFor(server, timeoutMs)?.let { newSession.setSocketFactory(it) }
         newSession.setPassword(server.password)
         newSession.setConfig("StrictHostKeyChecking", "yes")
         newSession.setConfig("PreferredAuthentications", "password")
-        newSession.setConfig("ConnectTimeout", "15000")
+        newSession.setConfig("ConnectTimeout", timeoutMs.toString())
         newSession.serverAliveInterval = 30_000
         newSession.serverAliveCountMax = 3
         try {
-            newSession.connect(15_000)
+            newSession.connect(timeoutMs)
         } catch (e: Exception) {
             try { newSession.disconnect() } catch (_: Exception) {}
             if (repository.rejected) {

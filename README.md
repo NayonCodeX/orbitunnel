@@ -12,7 +12,7 @@
 
 ### 📥 Download
 
-**[⬇️ OrbiTunnel v1.1.0 APK](https://github.com/NayonCodeX/orbitunnel/releases/download/v1.1.0/orbitunnel-v1.1.0.apk)**
+**[⬇️ OrbiTunnel v1.2.0 APK](https://github.com/NayonCodeX/orbitunnel/releases/download/v1.2.0/orbitunnel-v1.2.0.apk)**
 
 </div>
 
@@ -36,12 +36,32 @@
 - 🔔 **নোটিফিকেশন** — সেখান থেকেই ডিসকানেক্ট
 - 🔐 **পাসওয়ার্ড সুরক্ষা** — Android KeyStore AES-GCM এনক্রিপশনে সেভ, হোস্ট-কী পিনিং (TOFU)
 - ⬆️ **Auto-Update** — নতুন ভার্সন এলে অ্যাপের ভিতরেই আপডেট
-- 🎨 **ডার্ক প্রিমিয়াম ডিজাইন** — deep navy, teal/violet glow, orbit-ring কানেক্ট বাটন
+- 🎨 **প্রিমিয়াম ডিজাইন (v1.2.0)** — বেগুনি/সায়ান, **ডার্ক + লাইট মোড**, orbit-ring কানেক্ট বাটন, অ্যানিমেটেড স্ট্যাটাস
+- 🎛️ **প্রোটোকল সিলেক্টর ও ফিল্টার** — হোম থেকে প্রোটোকল বাছুন, সার্ভার লিস্ট ফিল্টার করুন
+- ⭐ **ফেভারিট + ল্যাটেন্সি পিং** — আসল TCP পিং মেপে সাজানো হয় (ভুয়া সংখ্যা নয়)
+- 🕘 **কানেকশন হিস্ট্রি** — শেষ কানেক্ট, কতবার, সাম্প্রতিক ফলাফল
+- 🔐 **SSH ট্রান্সপোর্ট ইঞ্জিন** — Direct / **SSL-TLS** / **HTTP CONNECT** / **WebSocket** (নিজের অনুমোদিত সার্ভারে)
+- 🧾 **Payload প্রিভিউ** — টেমপ্লেট যাচাই/প্রিভিউ (কনফিগ-শুধু, পাঠানো হয় না)
+- 🩺 **ডায়াগনস্টিকস** — DNS/TCP/SSL/WebSocket/HTTP CONNECT/UDPGW/কোর আসল পরীক্ষা
+- ⏱️ **টাইমআউট সেটিং, নেটওয়ার্ক বদলালে রিকানেক্ট, ব্যাকঅফ**
 
-## ⚠️ সৎ সীমাবদ্ধতা (v1.1.0)
+## ✅ Quality Gate (v1.2.0)
+
+| পরীক্ষা | অবস্থা |
+|---|---|
+| Kotlin কম্পাইল (android.jar + JSch) | ✅ PASS |
+| Unit test (validation/JSON/lock/Xray/payload/favorites/history) | ✅ 17/17 PASS |
+| HTTP CONNECT + WebSocket ইঞ্জিন (লোকাল সার্ভার) | ❌ NOT TESTED — sandbox-এ loopback accept বন্ধ, ফোন/CI টেস্ট বাকি |
+| CI test + lint + APK build | ⏳ পাবলিশের সময় |
+| ফোনে ইনস্টল/ডিজাইন (Galaxy A10s, Android 10) | ❌ NOT TESTED — ফোন টেস্ট বাকি |
+| আসল সার্ভারে SSH/Trojan/VLESS কানেক্ট | ❌ NOT TESTED — ফোন টেস্ট বাকি |
+| SSL/WebSocket/HTTP CONNECT আসল সার্ভারে | ❌ NOT TESTED — ফোন টেস্ট বাকি |
+| TUN পুরো ফোন রাউটিং | ❌ NOT TESTED — ফোন টেস্ট বাকি |
+
+## ⚠️ সৎ সীমাবদ্ধতা (v1.2.0)
 
 - **SSH / Trojan / VMess / VLESS / Shadowsocks** — সবই আসল কোরে কানেক্ট হয়, TUN দিয়ে পুরো ফোনের ট্রাফিক যায়।
-- **SlowDNS / Payload / Inject / UDPGW** — ফিল্ড সেভ/ইমপোর্ট/এক্সপোর্ট হয়, কিন্তু ওই মোডে কানেক্ট এখনো হয় না।
+- **SlowDNS** — শুধু কনফিগ ফিল্ড সেভ হয়, DNS টানেল কানেক্ট হয় না। **Payload** — শুধু যাচাই/প্রিভিউ, পাঠানো হয় না। **UDPGW** — গেটওয়ে পৌঁছানো যায় কিনা পরীক্ষা হয়; UDP ট্রাফিক TUN→SOCKS5 পথেই যায়।
 - নেটিভ কোরের কারণে APK আগের চেয়ে বড় (~40 MB)। ফোনে আসল সার্ভারে কানেক্ট টেস্ট দরকার।
 
 ## 🛠️ বিল্ড

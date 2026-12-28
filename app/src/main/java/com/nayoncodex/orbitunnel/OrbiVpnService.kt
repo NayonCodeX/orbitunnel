@@ -6,6 +6,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import kotlin.concurrent.thread
 
@@ -20,6 +24,8 @@ class OrbiVpnService : VpnService() {
     @Volatile private var tunFd: android.os.ParcelFileDescriptor? = null
     @Volatile private var worker: Thread? = null
     @Volatile private var stopRequested = false
+    @Volatile private var networkChanged = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -58,7 +64,7 @@ class OrbiVpnService : VpnService() {
                 try {
                     val newCore = coreFor(server.protocol)
                     core = newCore
-                    newCore.connect(server, prefs.socksPort, prefs, this)
+                    newCore.connect(server, prefs.socksPort, prefs, this, prefs.connectTimeoutSec * 1000)
                     startTun(server, prefs)
                     lastError = null
                     TunnelManager.update(
@@ -71,19 +77,27 @@ class OrbiVpnService : VpnService() {
                         )
                     )
                     updateNotification("কানেক্টেড — ${server.name} (${server.protocol.label})")
+                    recordSuccess(server)
+                    registerNetworkCallback()
+                    if (server.udpGwPort > 0) {
+                        // UDPGW lifecycle check (UDP itself rides TUN->SOCKS5).
+                        val check = Diagnostics.udpGwCheck(server)
+                        LogStore.add("${check.name}: ${check.detail}")
+                    }
                     // Watchdog: if the session drops, reconnect or report.
-                    while (!stopRequested && newCore.isAlive && tunAlive()) {
+                    while (!stopRequested && !networkChanged && newCore.isAlive && tunAlive()) {
                         Thread.sleep(2_000)
                     }
                     if (!stopRequested) {
-                        LogStore.add("টানেল সংযোগ ছিন্ন হয়েছে")
+                        LogStore.add(if (networkChanged) "নেটওয়ার্ক বদলেছে — আবার কানেক্ট হচ্ছে" else "টানেল সংযোগ ছিন্ন হয়েছে")
+                        networkChanged = false
                         lastError = "সংযোগ ছিন্ন হয়েছে"
                         try { newCore.disconnect() } catch (_: Exception) {}
                         if (attempt < maxAttempts) {
                             TunnelManager.update(
                                 TunnelStatus(TunnelState.CONNECTING, server = server, message = "আবার কানেক্ট হচ্ছে…")
                             )
-                            Thread.sleep(3_000)
+                            Thread.sleep(Logic.reconnectDelayMs(attempt))
                         }
                     }
                 } catch (e: Exception) {
@@ -95,11 +109,15 @@ class OrbiVpnService : VpnService() {
                         TunnelManager.update(
                             TunnelStatus(TunnelState.CONNECTING, server = server, message = "আবার চেষ্টা হচ্ছে ($attempt/$maxAttempts)…")
                         )
-                        try { Thread.sleep(3_000) } catch (_: InterruptedException) {}
+                        try { Thread.sleep(Logic.reconnectDelayMs(attempt)) } catch (_: InterruptedException) {}
                     } else {
                         break
                     }
                 }
+            }
+            unregisterNetworkCallback()
+            if (!stopRequested && lastError != null) {
+                HistoryStore(this).add(server.name, "ব্যর্থ: $lastError")
             }
             if (!stopRequested) {
                 TunnelManager.update(
@@ -142,12 +160,69 @@ class OrbiVpnService : VpnService() {
 
     override fun onDestroy() {
         stopRequested = true
+        unregisterNetworkCallback()
         stopTun()
         try { core?.disconnect() } catch (_: Exception) {}
         core = null
         super.onDestroy()
     }
 
+
+    /** Persists last-connected time/count + history entry on real success. */
+    private fun recordSuccess(server: ServerConfig) {
+        try {
+            val store = ServerStore(this)
+            val updated = store.load().map {
+                if (it.id == server.id) it.copy(
+                    lastConnectedAt = System.currentTimeMillis(),
+                    connectCount = it.connectCount + 1
+                ) else it
+            }
+            store.save(updated)
+            HistoryStore(this).add(server.name, "কানেক্ট হয়েছে (${server.protocol.label})")
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Watches underlying (non-VPN) networks; a change while connected
+     * restarts the tunnel instead of leaving a dead session.
+     */
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                private var first = true
+                override fun onAvailable(network: Network) {
+                    if (first) { first = false; return }
+                    if (!stopRequested && TunnelManager.status.state == TunnelState.CONNECTED) {
+                        networkChanged = true
+                    }
+                }
+                override fun onLost(network: Network) {
+                    if (!stopRequested && TunnelManager.status.state == TunnelState.CONNECTED) {
+                        networkChanged = true
+                    }
+                }
+            }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .build()
+            cm.registerNetworkCallback(request, callback)
+            networkCallback = callback
+        } catch (_: Exception) {}
+    }
+
+    private fun unregisterNetworkCallback() {
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            networkCallback?.let { cm?.unregisterNetworkCallback(it) }
+        } catch (_: Exception) {}
+        networkCallback = null
+    }
 
     private fun tunAlive(): Boolean = try {
         tunFd != null && hev.htproxy.TProxyService.TProxyIsRunning()

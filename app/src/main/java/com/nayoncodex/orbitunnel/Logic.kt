@@ -44,7 +44,12 @@ data class ServerConfig(
     val fingerprint: String = "",        // uTLS fingerprint e.g. chrome
     val publicKey: String = "",          // REALITY public key
     val shortId: String = "",            // REALITY short id
-    val allowInsecure: Boolean = false
+    val allowInsecure: Boolean = false,
+    // v1.2.0 premium: favorites + measured latency + usage history
+    val favorite: Boolean = false,
+    val lastLatencyMs: Long = -1L,       // -1 = not measured yet
+    val lastConnectedAt: Long = 0L,      // epoch ms, 0 = never
+    val connectCount: Int = 0
 ) {
     fun endpoint(): String = "$host:$port"
     fun defaultPort(): Int = when (protocol) {
@@ -72,6 +77,26 @@ object Logic {
             Protocol.VLESS -> if (server.password.isBlank()) return "VLESS UUID দিন"
             Protocol.SHADOWSOCKS -> if (server.password.isEmpty()) return "Shadowsocks পাসওয়ার্ড দিন"
         }
+        if (!isValidHost(server.host)) return "হোস্ট ঠিকমতো দিন (ডোমেইন বা IP)"
+        if (server.network.lowercase() !in setOf("tcp", "ws", "grpc", "xhttp", "httpupgrade")) {
+            return "Network tcp/ws/grpc/xhttp হতে হবে"
+        }
+        if (server.security.lowercase() !in setOf("", "tls", "none", "reality")) {
+            return "Security tls/none/reality হতে হবে"
+        }
+        if (server.security.equals("reality", true) && server.publicKey.isBlank()) {
+            return "REALITY public key দিন"
+        }
+        if (server.path.isNotBlank() && !server.path.startsWith("/")) return "Path / দিয়ে শুরু করুন"
+        if (server.customDns.isNotBlank() && !isValidHost(server.customDns.trim())) {
+            return "Custom DNS ঠিকমতো দিন"
+        }
+        if (server.sni.isNotBlank() && !isValidHost(server.sni.trim())) return "SNI ঠিকমতো দিন"
+        if (server.alterId !in 0..65535) return "alterId ঠিক দিন"
+        if (server.protocol == Protocol.SHADOWSOCKS && server.encryptionMethod.isNotBlank() &&
+            server.encryptionMethod.lowercase() !in SS_METHODS) {
+            return "Shadowsocks method ঠিক বাছুন (যেমন aes-256-gcm)"
+        }
         if (server.proxyPort !in 0..65535) return "প্রক্সি পোর্ট ঠিক দিন"
         if (server.udpGwPort !in 0..65535) return "UDPGW পোর্ট ঠিক দিন"
         if (server.expiryDate.isNotBlank() && parseExpiry(server.expiryDate) == null) {
@@ -81,6 +106,75 @@ object Logic {
     }
 
     fun isNewer(remoteCode: Int, localCode: Int): Boolean = remoteCode > localCode
+
+    val SS_METHODS = setOf(
+        "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305",
+        "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+        "2022-blake3-chacha20-poly1305", "none"
+    )
+
+    /** Domain name or IPv4/IPv6 literal, no scheme/port/spaces. */
+    fun isValidHost(host: String): Boolean {
+        val h = host.trim()
+        if (h.isEmpty() || h.length > 253) return false
+        if (h.any { it.isWhitespace() || it == '/' || it == '@' }) return false
+        if (h.contains(":")) { // IPv6 literal (brackets optional)
+            val inner = h.trim('[', ']')
+            return inner.count { it == ':' } >= 2 &&
+                inner.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' || it == ':' || it == '.' }
+        }
+        if (h.all { it.isDigit() || it == '.' }) { // IPv4
+            val parts = h.split(".")
+            return parts.size == 4 && parts.all { (it.toIntOrNull() ?: -1) in 0..255 }
+        }
+        return h.split(".").all { label ->
+            label.isNotEmpty() && label.length <= 63 &&
+                label.all { it.isLetterOrDigit() || it == '-' || it == '_' } &&
+                !label.startsWith("-") && !label.endsWith("-")
+        }
+    }
+
+    /** Exponential reconnect backoff: 3s, 6s, 12s, capped 30s. attempt starts at 1. */
+    fun reconnectDelayMs(attempt: Int): Long =
+        minOf(30_000L, 3_000L shl (attempt - 1).coerceIn(0, 4))
+
+    /** Favorites first, then lowest measured latency, then name. */
+    fun sortServers(servers: List<ServerConfig>): List<ServerConfig> =
+        servers.sortedWith(
+            compareByDescending<ServerConfig> { it.favorite }
+                .thenBy { if (it.lastLatencyMs < 0) Long.MAX_VALUE else it.lastLatencyMs }
+                .thenBy { it.name.lowercase() }
+        )
+
+    fun latencyLabel(ms: Long): String = when {
+        ms < 0 -> "পিং হয়নি"
+        ms < 100 -> "$ms ms • দ্রুত"
+        ms < 300 -> "$ms ms • ভালো"
+        else -> "$ms ms • ধীর"
+    }
+
+    /** Scrubs credentials from log text (share links, password=, UUIDs in links). */
+    fun redactSecrets(text: String): String {
+        var out = text
+        out = out.replace(Regex("(?i)(trojan|vless|vmess|ss)://[^\\s]+"), "$1://***")
+        out = out.replace(Regex("(?i)(password|passwd|pwd|uuid|token|secret)\\s*[:=]\\s*[^\\s,;]+"), "$1=***")
+        return out
+    }
+
+    // ---------- connection history (pure encode/decode) ----------
+    data class HistoryEntry(val atMs: Long, val serverName: String, val result: String)
+
+    fun historyToText(entries: List<HistoryEntry>): String =
+        entries.takeLast(50).joinToString("\n") {
+            "${it.atMs}\t${it.serverName.replace("\t", " ").replace("\n", " ")}\t${it.result.replace("\t", " ").replace("\n", " ")}"
+        }
+
+    fun historyFromText(text: String): List<HistoryEntry> =
+        text.lines().mapNotNull { line ->
+            val parts = line.split("\t")
+            if (parts.size < 3) null
+            else parts[0].toLongOrNull()?.let { HistoryEntry(it, parts[1], parts[2]) }
+        }
 
     fun formatDuration(ms: Long): String {
         if (ms < 0) return "00:00:00"
@@ -256,7 +350,11 @@ object Logic {
             sb.append("\"fingerprint\": ").append(jsonString(s.fingerprint)).append(", ")
             sb.append("\"publicKey\": ").append(jsonString(s.publicKey)).append(", ")
             sb.append("\"shortId\": ").append(jsonString(s.shortId)).append(", ")
-            sb.append("\"allowInsecure\": ").append(s.allowInsecure)
+            sb.append("\"allowInsecure\": ").append(s.allowInsecure).append(", ")
+            sb.append("\"favorite\": ").append(s.favorite).append(", ")
+            sb.append("\"lastLatencyMs\": ").append(s.lastLatencyMs).append(", ")
+            sb.append("\"lastConnectedAt\": ").append(s.lastConnectedAt).append(", ")
+            sb.append("\"connectCount\": ").append(s.connectCount)
             sb.append("}")
         }
         if (servers.isNotEmpty()) sb.append("\n  ")
@@ -331,7 +429,11 @@ object Logic {
                 fingerprint = str("fingerprint"),
                 publicKey = str("publicKey"),
                 shortId = str("shortId"),
-                allowInsecure = map["allowInsecure"] == true
+                allowInsecure = map["allowInsecure"] == true,
+                favorite = map["favorite"] == true,
+                lastLatencyMs = (map["lastLatencyMs"] as? Number)?.toLong() ?: -1L,
+                lastConnectedAt = (map["lastConnectedAt"] as? Number)?.toLong() ?: 0L,
+                connectCount = intField(map, "connectCount")
             )
             if (server.host.isNotBlank()) result.add(server)
         }

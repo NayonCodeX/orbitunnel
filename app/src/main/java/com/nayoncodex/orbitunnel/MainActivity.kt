@@ -77,6 +77,11 @@ class MainActivity : Activity() {
     private var baseRx = -1L
     private var baseTx = -1L
     private var pendingConnectServerId: String? = null
+    private var protocolFilter: Protocol? = null
+    private lateinit var protocolChipsRow: LinearLayout
+    private lateinit var filterChipsRow: LinearLayout
+    private lateinit var historyContainer: LinearLayout
+    private var pulseOn = false
 
     private val statusListener: (TunnelStatus) -> Unit = { status ->
         runOnUiThread { renderStatus(status) }
@@ -87,6 +92,7 @@ class MainActivity : Activity() {
     private val ticker = object : Runnable {
         override fun run() {
             tickStats()
+            pulseStatusDot()
             handler.postDelayed(this, 1000)
         }
     }
@@ -94,6 +100,13 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        Pal.apply(prefs.themeMode)
+        if (prefs.secureScreen) {
+            window.setFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE,
+                android.view.WindowManager.LayoutParams.FLAG_SECURE
+            )
+        }
         store = ServerStore(this)
         servers = store.load()
 
@@ -101,7 +114,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.parseColor("#05081A"), Color.parseColor("#0A1030"), Color.parseColor("#12082E"))
+                intArrayOf(Color.parseColor(Pal.bgTop), Color.parseColor(Pal.bgMid), Color.parseColor(Pal.bgBottom))
             )
         }
         val content = FrameLayout(this)
@@ -141,8 +154,14 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    /** Fits small screens (e.g. Galaxy A10s 720p) without clipping. */
+    private fun orbitSizeDp(): Int {
+        val widthDp = (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
+        return minOf(290, (widthDp - 64).coerceAtLeast(210))
+    }
+
     private fun text(
-        value: String, sizeSp: Float, color: String = "#FFFFFF",
+        value: String, sizeSp: Float, color: String = Pal.text,
         bold: Boolean = false, gravity: Int = Gravity.START
     ): TextView = TextView(this).apply {
         text = value
@@ -156,18 +175,18 @@ class MainActivity : Activity() {
     private fun card(radiusDp: Int = 18): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dp(radiusDp).toFloat()
-        setColor(Color.parseColor("#101736"))
-        setStroke(dp(1), Color.parseColor("#26306B"))
+        setColor(Color.parseColor(Pal.card))
+        setStroke(dp(1), Color.parseColor(Pal.border))
     }
 
     private fun pillBg(color: String): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dp(999).toFloat()
-        setColor(Color.parseColor("#0D1430"))
+        setColor(Color.parseColor(Pal.pill))
         setStroke(dp(1), Color.parseColor(color))
     }
 
-    private fun icon(resId: Int, sizeDp: Int, tint: String = "#FFFFFF"): ImageView =
+    private fun icon(resId: Int, sizeDp: Int, tint: String = Pal.text): ImageView =
         ImageView(this).apply {
             setImageResource(resId)
             setColorFilter(Color.parseColor(tint))
@@ -188,7 +207,7 @@ class MainActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(-1, dp(heightDp))
     }
 
-    private fun chip(value: String, color: String = "#00E5C7"): TextView =
+    private fun chip(value: String, color: String = Pal.accent): TextView =
         text(value, 12f, color, bold = true).apply {
             background = pillBg(color)
             setPadding(dp(10), dp(4), dp(10), dp(4))
@@ -201,8 +220,8 @@ class MainActivity : Activity() {
             isClickable = true
             setOnClickListener { onClick() }
         }
-        button.addView(icon(iconRes, 18, "#00E5C7"))
-        button.addView(text("  $label", 14f, "#FFFFFF", bold = true))
+        button.addView(icon(iconRes, 18, Pal.accent))
+        button.addView(text("  $label", 14f, Pal.text, bold = true))
         return button
     }
 
@@ -218,7 +237,7 @@ class MainActivity : Activity() {
 
     private fun buildBottomNav(): LinearLayout {
         val nav = row().apply {
-            setBackgroundColor(Color.parseColor("#080D26"))
+            setBackgroundColor(Color.parseColor(Pal.nav))
             setPadding(dp(10), dp(8), dp(10), dp(12))
         }
         val items = listOf(
@@ -237,7 +256,7 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             }
             item.addView(icon(iconRes, 24))
-            item.addView(text(label, 12f, "#9AA7D9", gravity = Gravity.CENTER))
+            item.addView(text(label, 12f, Pal.muted, gravity = Gravity.CENTER))
             navItems.add(item)
             nav.addView(item)
         }
@@ -251,13 +270,13 @@ class MainActivity : Activity() {
             item.background = if (i == index) GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(16).toFloat()
-                setColor(Color.parseColor("#16204E"))
-                setStroke(dp(1), Color.parseColor("#2B3A8F"))
+                setColor(Color.parseColor(Pal.cardAlt))
+                setStroke(dp(1), Color.parseColor(Pal.borderStrong))
             } else null
             val iconView = item.getChildAt(0) as ImageView
             val labelView = item.getChildAt(1) as TextView
-            iconView.setColorFilter(Color.parseColor(if (i == index) "#00E5C7" else "#9AA7D9"))
-            labelView.setTextColor(Color.parseColor(if (i == index) "#FFFFFF" else "#9AA7D9"))
+            iconView.setColorFilter(Color.parseColor(if (i == index) Pal.accent else Pal.muted))
+            labelView.setTextColor(Color.parseColor(if (i == index) Pal.text else Pal.muted))
         }
         if (index == 2) renderLogs()
     }
@@ -280,16 +299,16 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
         val title = SpannableString("OrbiTunnel").apply {
-            setSpan(ForegroundColorSpan(Color.WHITE), 0, 4, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(ForegroundColorSpan(Color.parseColor("#00E5C7")), 4, 7, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(ForegroundColorSpan(Color.parseColor("#9B6BFF")), 7, 10, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(Pal.current.textColor), 0, 4, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(Color.parseColor(Pal.accent)), 4, 7, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(Color.parseColor(Pal.violet)), 7, 10, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         titleColumn.addView(TextView(this).apply {
             text = title; textSize = 26f; setTypeface(typeface, Typeface.BOLD)
         })
-        titleColumn.addView(text("SECURE • FAST • PRIVATE", 11f, "#9AA7D9", bold = true))
+        titleColumn.addView(text("SECURE • FAST • PRIVATE", 11f, Pal.muted, bold = true))
         header.addView(titleColumn)
-        val updateBtn = icon(R.drawable.ic_refresh, 26, "#9AA7D9").apply {
+        val updateBtn = icon(R.drawable.ic_refresh, 26, Pal.muted).apply {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             isClickable = true
             contentDescription = "আপডেট চেক"
@@ -312,7 +331,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(10), dp(10))
         }
         pill.addView(statusDot)
-        statusPillText = text("  বন্ধ আছে", 14f, "#DDE6FF", bold = true)
+        statusPillText = text("  বন্ধ আছে", 14f, Pal.soft, bold = true)
         pill.addView(statusPillText)
         val pillWrap = row(Gravity.CENTER)
         pillWrap.addView(pill)
@@ -321,7 +340,7 @@ class MainActivity : Activity() {
 
         // Big orbit connect button
         orbitButton = OrbitButton(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(290), dp(290)).apply {
+            layoutParams = LinearLayout.LayoutParams(orbitSizeDp().let { dp(it) }, orbitSizeDp().let { dp(it) }).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
             contentDescription = "কানেক্ট / ডিসকানেক্ট"
@@ -332,10 +351,18 @@ class MainActivity : Activity() {
         page.addView(orbitWrap)
         page.addView(space(6))
 
-        socksPillText = chip("সার্ভার বাছুন", "#3D4A8F")
+        socksPillText = chip("সার্ভার বাছুন", Pal.dim)
         val socksWrap = row(Gravity.CENTER)
         socksWrap.addView(socksPillText)
         page.addView(socksWrap)
+        page.addView(space(14))
+
+        // Protocol selector
+        page.addView(text("প্রোটোকল বাছুন", 13f, Pal.muted, bold = true))
+        page.addView(space(6))
+        protocolChipsRow = row()
+        page.addView(protocolChipsRow)
+        renderProtocolChips()
         page.addView(space(16))
 
         // Server card
@@ -349,11 +376,11 @@ class MainActivity : Activity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.parseColor("#16204E"))
+                setColor(Color.parseColor(Pal.cardAlt))
             }
             layoutParams = LinearLayout.LayoutParams(dp(54), dp(54))
         }
-        serverIconWrap.addView(icon(R.drawable.ic_globe, 30, "#00E5C7").apply {
+        serverIconWrap.addView(icon(R.drawable.ic_globe, 30, Pal.accent).apply {
             layoutParams = FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER)
         })
         serverCard.addView(serverIconWrap)
@@ -362,23 +389,23 @@ class MainActivity : Activity() {
             setPadding(dp(14), 0, dp(8), 0)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
-        homeServerName = text("কোনো সার্ভার নেই", 19f, "#FFFFFF", bold = true)
-        homeServerSub = text("সার্ভার যোগ করতে ট্যাপ করুন", 13f, "#9AA7D9")
+        homeServerName = text("কোনো সার্ভার নেই", 19f, Pal.text, bold = true)
+        homeServerSub = text("সার্ভার যোগ করতে ট্যাপ করুন", 13f, Pal.muted)
         serverTexts.addView(homeServerName)
         serverTexts.addView(homeServerSub)
         serverCard.addView(serverTexts)
         homeServerChip = chip("SSH")
         serverCard.addView(homeServerChip)
-        serverCard.addView(icon(R.drawable.ic_chevron, 22, "#9AA7D9"))
+        serverCard.addView(icon(R.drawable.ic_chevron, 22, Pal.muted))
         page.addView(serverCard)
         page.addView(space(14))
 
         // Speed cards
         val speedRow = row()
-        val downCard = speedCard("Download", R.drawable.ic_download, "#00E5C7")
+        val downCard = speedCard("Download", R.drawable.ic_download, Pal.accent)
         downloadSpeed = downCard.second
         downloadSpark = downCard.third
-        val upCard = speedCard("Upload", R.drawable.ic_upload, "#9B6BFF")
+        val upCard = speedCard("Upload", R.drawable.ic_upload, Pal.violet)
         uploadSpeed = upCard.second
         uploadSpark = upCard.third
         speedRow.addView(downCard.first, LinearLayout.LayoutParams(0, -2, 1f).apply {
@@ -395,9 +422,9 @@ class MainActivity : Activity() {
             background = card()
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
-        sessionTime = statBlock(sessionCard, R.drawable.ic_clock, "Session Time", "00:00:00", "#00E5C7")
-        dataUsed = statBlock(sessionCard, R.drawable.ic_database, "Data Used", "0 B", "#9B6BFF")
-        encryptionText = statBlock(sessionCard, R.drawable.ic_shield, "Protocol", "—", "#00E5C7")
+        sessionTime = statBlock(sessionCard, R.drawable.ic_clock, "Session Time", "00:00:00", Pal.accent)
+        dataUsed = statBlock(sessionCard, R.drawable.ic_database, "Data Used", "0 B", Pal.violet)
+        encryptionText = statBlock(sessionCard, R.drawable.ic_shield, "Protocol", "—", Pal.accent)
         page.addView(sessionCard)
         page.addView(space(14))
 
@@ -405,18 +432,18 @@ class MainActivity : Activity() {
         val reconnectCard = row().apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#0E2A3A"), Color.parseColor("#24104E"))
+                intArrayOf(Color.parseColor(Pal.gradA), Color.parseColor(Pal.gradB))
             ).apply { cornerRadius = dp(18).toFloat() }
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
-        reconnectCard.addView(icon(R.drawable.ic_shield, 26, "#00E5C7"))
+        reconnectCard.addView(icon(R.drawable.ic_shield, 26, Pal.accent))
         val reconnectTexts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(8), 0)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
-        reconnectTexts.addView(text("Auto-Reconnect", 16f, "#FFFFFF", bold = true))
-        reconnectTexts.addView(text("সংযোগ ছিন্ন হলে আবার কানেক্ট করবে", 12f, "#9AA7D9"))
+        reconnectTexts.addView(text("Auto-Reconnect", 16f, Pal.text, bold = true))
+        reconnectTexts.addView(text("সংযোগ ছিন্ন হলে আবার কানেক্ট করবে", 12f, Pal.muted))
         reconnectCard.addView(reconnectTexts)
         autoReconnectSwitch = Switch(this).apply {
             isChecked = prefs.autoReconnect
@@ -428,17 +455,17 @@ class MainActivity : Activity() {
 
         // Honesty note
         val note = column(14).apply { background = card() }
-        note.addView(text("কীভাবে কাজ করে", 15f, "#00E5C7", bold = true))
+        note.addView(text("কীভাবে কাজ করে", 15f, Pal.accent, bold = true))
         note.addView(text(
             "SSH ও Trojan / VMess / VLESS / Shadowsocks — সব প্রোটোকলেই আসল নেটিভ কোরে কানেক্ট হয় " +
                 "(Xray কোর), আর TUN দিয়ে পুরো ফোনের ট্রাফিক টানেলে যায়। SlowDNS/Payload ফিল্ড সেভ হয়, " +
-                "কিন্তু ওই মোডে কানেক্ট এখনো হয় না।",
-            13f, "#C6D2F5"
+                "কিন্তু ওই মোডে কানেক্ট হয় না — শুধু কনফিগ সেভ হয়।",
+            13f, Pal.soft2
         ))
         page.addView(note)
         page.addView(space(10))
         page.addView(text(
-            "Made by Nayon Ahamed (NayonCodeX)", 12f, "#66739F",
+            "Made by Nayon Ahamed (NayonCodeX)", 12f, Pal.faint,
             gravity = Gravity.CENTER
         ))
         return scrollPage(page)
@@ -450,9 +477,9 @@ class MainActivity : Activity() {
         val cardView = column(14).apply { background = card() }
         val head = row()
         head.addView(icon(iconRes, 22, color))
-        head.addView(text("  $label", 14f, "#9AA7D9", bold = true))
+        head.addView(text("  $label", 14f, Pal.muted, bold = true))
         cardView.addView(head)
-        val value = text("0 B/s", 24f, "#FFFFFF", bold = true)
+        val value = text("0 B/s", 24f, Pal.text, bold = true)
         cardView.addView(value)
         val spark = SparkView(this, Color.parseColor(color)).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(44))
@@ -470,12 +497,48 @@ class MainActivity : Activity() {
         }
         val head = row()
         head.addView(icon(iconRes, 18, color))
-        head.addView(text(" $label", 11f, "#9AA7D9", bold = true))
+        head.addView(text(" $label", 11f, Pal.muted, bold = true))
         block.addView(head)
-        val valueView = text(value, 16f, "#FFFFFF", bold = true)
+        val valueView = text(value, 16f, Pal.text, bold = true)
         block.addView(valueView)
         parent.addView(block)
         return valueView
+    }
+
+    private fun renderProtocolChips() {
+        if (!::protocolChipsRow.isInitialized) return
+        protocolChipsRow.removeAllViews()
+        val selected = selectedServer()?.protocol
+        for (protocol in Protocol.values()) {
+            val active = protocol == selected
+            val chipView = text(protocol.label, 12f, if (active) Pal.accent else Pal.muted, bold = true).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(999).toFloat()
+                    setColor(Color.parseColor(if (active) Pal.cardSelected else Pal.pill))
+                    setStroke(dp(if (active) 2 else 1),
+                        Color.parseColor(if (active) Pal.accent else Pal.border))
+                }
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                gravity = Gravity.CENTER
+                isClickable = true
+                setOnClickListener {
+                    val match = Logic.sortServers(servers).firstOrNull { it.protocol == protocol }
+                    if (match != null) {
+                        prefs.selectedServerId = match.id
+                        refreshServers(); renderStatus(TunnelManager.status)
+                    } else {
+                        Toast.makeText(this@MainActivity,
+                            "${protocol.label} সার্ভার নেই — যোগ করুন", Toast.LENGTH_SHORT).show()
+                        showTab(1)
+                    }
+                }
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    marginEnd = dp(4)
+                }
+            }
+            protocolChipsRow.addView(chipView)
+        }
     }
 
     // ---------- servers ----------
@@ -483,7 +546,7 @@ class MainActivity : Activity() {
     private fun buildServersPage(): View {
         val page = column(18)
         val header = row()
-        header.addView(text("সার্ভার", 24f, "#FFFFFF", bold = true).apply {
+        header.addView(text("সার্ভার", 24f, Pal.text, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         })
         header.addView(actionButton("যোগ করুন", R.drawable.ic_plus) { showServerEditor(null) })
@@ -503,11 +566,121 @@ class MainActivity : Activity() {
         actions2.addView(actionButton("লক এক্সপোর্ট", R.drawable.ic_lock) { lockExportAll() },
             LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
         page.addView(actions2)
+        page.addView(space(10))
+        page.addView(actionButton("সব সার্ভার পিং করুন", R.drawable.ic_refresh) { pingAll() })
+        page.addView(space(12))
+        filterChipsRow = row()
+        page.addView(filterChipsRow)
+        renderFilterChips()
         page.addView(space(14))
 
         serverListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         page.addView(serverListContainer)
+        page.addView(space(8))
+        page.addView(text("সাম্প্রতিক হিস্ট্রি", 16f, Pal.text, bold = true))
+        page.addView(space(8))
+        historyContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(historyContainer)
+        renderHistory()
         return scrollPage(page)
+    }
+
+    private fun renderFilterChips() {
+        if (!::filterChipsRow.isInitialized) return
+        filterChipsRow.removeAllViews()
+        val options = listOf<Pair<String, Protocol?>>("সব" to null) +
+            Protocol.values().map { it.label to it as Protocol? }
+        for ((label, protocol) in options) {
+            val active = protocolFilter == protocol
+            val chipView = text(label, 11f, if (active) Pal.accent else Pal.muted, bold = true).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(999).toFloat()
+                    setColor(Color.parseColor(if (active) Pal.cardSelected else Pal.pill))
+                    setStroke(dp(if (active) 2 else 1),
+                        Color.parseColor(if (active) Pal.accent else Pal.border))
+                }
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                gravity = Gravity.CENTER
+                isClickable = true
+                setOnClickListener { protocolFilter = protocol; renderFilterChips(); refreshServers() }
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(3) }
+            }
+            filterChipsRow.addView(chipView)
+        }
+    }
+
+    private fun renderHistory() {
+        if (!::historyContainer.isInitialized) return
+        historyContainer.removeAllViews()
+        val entries = HistoryStore(this).load().takeLast(5).reversed()
+        if (entries.isEmpty()) {
+            historyContainer.addView(text("এখনো কোনো কানেকশন হিস্ট্রি নেই", 13f, Pal.muted))
+            return
+        }
+        val fmt = java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.US)
+        for (entry in entries) {
+            val rowView = row().apply {
+                background = card(12)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+            }
+            rowView.addView(text(fmt.format(java.util.Date(entry.atMs)), 12f, Pal.muted))
+            rowView.addView(text("  ${entry.serverName} — ${entry.result}", 13f, Pal.soft))
+            historyContainer.addView(rowView)
+            historyContainer.addView(space(6))
+        }
+    }
+
+    /** Real TCP-connect latency measurement (no fake numbers). */
+    private fun measureLatency(server: ServerConfig, done: (Long) -> Unit) {
+        Thread {
+            val started = System.currentTimeMillis()
+            val ms = try {
+                java.net.Socket().use {
+                    it.connect(java.net.InetSocketAddress(server.host, server.port), 5000)
+                }
+                System.currentTimeMillis() - started
+            } catch (_: Exception) { -2L }
+            runOnUiThread { done(ms) }
+        }.start()
+    }
+
+    private fun pingServer(server: ServerConfig) {
+        Toast.makeText(this, "পিং হচ্ছে… ${server.name}", Toast.LENGTH_SHORT).show()
+        measureLatency(server) { ms ->
+            if (ms < 0) {
+                Toast.makeText(this, "${server.name}: পৌঁছানো যাচ্ছে না", Toast.LENGTH_LONG).show()
+            } else {
+                store.save(servers.map { if (it.id == server.id) it.copy(lastLatencyMs = ms) else it })
+                refreshServers()
+                Toast.makeText(this, "${server.name}: ${Logic.latencyLabel(ms)}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun pingAll() {
+        if (servers.isEmpty()) {
+            Toast.makeText(this, "সার্ভার নেই", Toast.LENGTH_SHORT).show(); return
+        }
+        Toast.makeText(this, "সব সার্ভার পিং হচ্ছে…", Toast.LENGTH_SHORT).show()
+        val snapshot = servers
+        Thread {
+            val results = snapshot.associate { server ->
+                val started = System.currentTimeMillis()
+                val ms = try {
+                    java.net.Socket().use {
+                        it.connect(java.net.InetSocketAddress(server.host, server.port), 5000)
+                    }
+                    System.currentTimeMillis() - started
+                } catch (_: Exception) { -1L }
+                server.id to ms
+            }
+            runOnUiThread {
+                store.save(servers.map { it.copy(lastLatencyMs = results[it.id] ?: it.lastLatencyMs) })
+                refreshServers()
+                Toast.makeText(this, "পিং শেষ", Toast.LENGTH_SHORT).show()
+            }
+        }.start()
     }
 
     private fun refreshServers() {
@@ -518,23 +691,31 @@ class MainActivity : Activity() {
         serverListContainer.removeAllViews()
         if (servers.isEmpty()) {
             val empty = column(20).apply { background = card(); gravity = Gravity.CENTER }
-            empty.addView(icon(R.drawable.ic_server, 44, "#3D4A8F").apply {
+            empty.addView(icon(R.drawable.ic_server, 44, Pal.dim).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
                     gravity = Gravity.CENTER_HORIZONTAL
                 }
             })
-            empty.addView(text("কোনো সার্ভার নেই", 17f, "#FFFFFF", bold = true, gravity = Gravity.CENTER))
+            empty.addView(text("কোনো সার্ভার নেই", 17f, Pal.text, bold = true, gravity = Gravity.CENTER))
             empty.addView(text(
                 "নিজের সার্ভারের তথ্য দিয়ে যোগ করুন, অথবা কনফিগ ইমপোর্ট করুন।",
-                13f, "#9AA7D9", gravity = Gravity.CENTER
+                13f, Pal.muted, gravity = Gravity.CENTER
             ))
             serverListContainer.addView(empty)
         }
-        for (server in servers) {
+        val visible = Logic.sortServers(servers)
+            .filter { protocolFilter == null || it.protocol == protocolFilter }
+        if (servers.isNotEmpty() && visible.isEmpty()) {
+            serverListContainer.addView(text("এই প্রোটোকলের সার্ভার নেই", 14f, Pal.muted))
+            serverListContainer.addView(space(10))
+        }
+        for (server in visible) {
             serverListContainer.addView(serverCard(server))
             serverListContainer.addView(space(10))
         }
         renderHomeServer()
+        renderProtocolChips()
+        renderHistory()
     }
 
     private fun serverCard(server: ServerConfig): View {
@@ -543,9 +724,9 @@ class MainActivity : Activity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor(if (selected) "#14204E" else "#101736"))
+                setColor(Color.parseColor(if (selected) Pal.cardSelected else Pal.card))
                 setStroke(dp(if (selected) 2 else 1),
-                    Color.parseColor(if (selected) "#00E5C7" else "#26306B"))
+                    Color.parseColor(if (selected) Pal.accent else Pal.border))
             }
             isClickable = true
             setOnClickListener {
@@ -555,23 +736,34 @@ class MainActivity : Activity() {
             }
         }
         val top = row()
-        top.addView(icon(R.drawable.ic_server, 26, if (selected) "#00E5C7" else "#9AA7D9"))
+        top.addView(icon(R.drawable.ic_server, 26, if (selected) Pal.accent else Pal.muted))
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(8), 0)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
-        texts.addView(text(server.name, 17f, "#FFFFFF", bold = true))
+        texts.addView(text(server.name, 17f, Pal.text, bold = true))
         texts.addView(text(
             "${server.host}:${server.port}" +
                 if (server.username.isNotBlank()) " • ${server.username}" else "",
-            13f, "#9AA7D9"
+            13f, Pal.muted
         ))
         top.addView(texts)
+        top.addView(icon(R.drawable.ic_star, 22, if (server.favorite) "#FFC857" else Pal.faint).apply {
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            contentDescription = "ফেভারিট"
+            isClickable = true
+            setOnClickListener {
+                store.save(servers.map {
+                    if (it.id == server.id) it.copy(favorite = !it.favorite) else it
+                })
+                refreshServers()
+            }
+        })
         if (server.isLocked) top.addView(icon(R.drawable.ic_lock, 20, "#FFC857"))
         top.addView(chip(server.protocol.label))
         if (selected) {
-            top.addView(icon(R.drawable.ic_check, 22, "#00E5C7").apply {
+            top.addView(icon(R.drawable.ic_check, 22, Pal.accent).apply {
                 setPadding(dp(6), 0, 0, 0)
             })
         }
@@ -585,11 +777,12 @@ class MainActivity : Activity() {
         if (server.slowDnsNs.isNotBlank()) meta.add("SlowDNS NS: ${server.slowDnsNs}")
         if (server.udpGwPort > 0) meta.add("UDPGW: ${server.udpGwPort}")
         if (server.customDns.isNotBlank()) meta.add("DNS: ${server.customDns}")
-        if (server.protocol != Protocol.SSH) meta.add("কোর শীঘ্রই আসছে")
+        meta.add(Logic.latencyLabel(server.lastLatencyMs))
+        if (server.connectCount > 0) meta.add("${server.connectCount} বার কানেক্ট")
         if (meta.isNotEmpty()) {
             cardView.addView(space(6))
             cardView.addView(text(meta.joinToString("  •  "), 12f,
-                if (Logic.isExpired(server.expiryDate, System.currentTimeMillis())) "#FF7A90" else "#7E8CC4"))
+                if (Logic.isExpired(server.expiryDate, System.currentTimeMillis())) "#FF7A90" else Pal.muted))
         }
 
         cardView.addView(space(10))
@@ -599,6 +792,9 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(5) })
         buttons.addView(actionButton("শেয়ার", R.drawable.ic_share) {
             withUnlock(server) { shareServers(listOf(server)) }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(5); marginEnd = dp(5) })
+        buttons.addView(actionButton("পিং", R.drawable.ic_refresh) {
+            pingServer(server)
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(5); marginEnd = dp(5) })
         buttons.addView(actionButton("মুছুন", R.drawable.ic_delete) {
             withUnlock(server) { confirmDelete(server) }
@@ -662,7 +858,7 @@ class MainActivity : Activity() {
     private fun buildLogsPage(): View {
         val page = column(18)
         val header = row()
-        header.addView(text("লগ", 24f, "#FFFFFF", bold = true).apply {
+        header.addView(text("লগ", 24f, Pal.text, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         })
         header.addView(actionButton("কপি", R.drawable.ic_copy) {
@@ -680,7 +876,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
         page.addView(actions)
         page.addView(space(12))
-        logText = text("লগ খালি", 12f, "#A9B8E8").apply {
+        logText = text("লগ খালি", 12f, Pal.logText).apply {
             typeface = Typeface.MONOSPACE
             setLineSpacing(0f, 1.25f)
         }
@@ -703,7 +899,7 @@ class MainActivity : Activity() {
 
     private fun buildSettingsPage(): View {
         val page = column(18)
-        page.addView(text("সেটিংস", 24f, "#FFFFFF", bold = true))
+        page.addView(text("সেটিংস", 24f, Pal.text, bold = true))
         page.addView(space(14))
 
         val settingsCard = column(16).apply { background = card() }
@@ -712,8 +908,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
-        reconnectTexts.addView(text("Auto-Reconnect", 16f, "#FFFFFF", bold = true))
-        reconnectTexts.addView(text("সংযোগ ছিন্ন হলে ৩ বার পর্যন্ত আবার চেষ্টা", 12f, "#9AA7D9"))
+        reconnectTexts.addView(text("Auto-Reconnect", 16f, Pal.text, bold = true))
+        reconnectTexts.addView(text("সংযোগ ছিন্ন হলে ৩ বার পর্যন্ত আবার চেষ্টা", 12f, Pal.muted))
         reconnectRow.addView(reconnectTexts)
         reconnectRow.addView(Switch(this).apply {
             isChecked = prefs.autoReconnect
@@ -725,13 +921,67 @@ class MainActivity : Activity() {
         settingsCard.addView(reconnectRow)
         settingsCard.addView(space(16))
 
-        settingsCard.addView(text("SOCKS5 পোর্ট", 16f, "#FFFFFF", bold = true))
-        settingsCard.addView(text("SSH টানেলের লোকাল প্রক্সি পোর্ট (1024–65535)", 12f, "#9AA7D9"))
+        val themeRow = row()
+        val themeTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        themeTexts.addView(text("লাইট মোড", 16f, Pal.text, bold = true))
+        themeTexts.addView(text("বেগুনি/সায়ান প্রিমিয়াম থিম — ডার্ক বা লাইট", 12f, Pal.muted))
+        themeRow.addView(themeTexts)
+        themeRow.addView(Switch(this).apply {
+            isChecked = prefs.themeMode == "light"
+            setOnCheckedChangeListener { _, checked ->
+                prefs.themeMode = if (checked) "light" else "dark"
+                recreate()
+            }
+        })
+        settingsCard.addView(themeRow)
+        settingsCard.addView(space(16))
+
+        val secureRow = row()
+        val secureTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        secureTexts.addView(text("স্ক্রিন সুরক্ষা", 16f, Pal.text, bold = true))
+        secureTexts.addView(text("স্ক্রিনশট/রেকর্ডিং আটকাবে (পরের চালু থেকে)", 12f, Pal.muted))
+        secureRow.addView(secureTexts)
+        secureRow.addView(Switch(this).apply {
+            isChecked = prefs.secureScreen
+            setOnCheckedChangeListener { _, checked -> prefs.secureScreen = checked }
+        })
+        settingsCard.addView(secureRow)
+        settingsCard.addView(space(16))
+
+        settingsCard.addView(text("কানেক্ট টাইমআউট (সেকেন্ড)", 16f, Pal.text, bold = true))
+        settingsCard.addView(text("5–60 সেকেন্ডের মধ্যে সার্ভার সাড়া না দিলে ব্যর্থ দেখাবে", 12f, Pal.muted))
+        val timeoutInput = EditText(this).apply {
+            setText(prefs.connectTimeoutSec.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setTextColor(Pal.current.textColor)
+            setHintTextColor(Color.parseColor(Pal.faint))
+        }
+        settingsCard.addView(timeoutInput)
+        settingsCard.addView(space(8))
+        settingsCard.addView(actionButton("টাইমআউট সেভ করুন", R.drawable.ic_check) {
+            val sec = timeoutInput.text.toString().toIntOrNull()
+            if (sec == null || sec !in 5..60) {
+                Toast.makeText(this, "5–60 সেকেন্ড দিন", Toast.LENGTH_SHORT).show()
+            } else {
+                prefs.connectTimeoutSec = sec
+                Toast.makeText(this, "সেভ হয়েছে", Toast.LENGTH_SHORT).show()
+            }
+        })
+        settingsCard.addView(space(16))
+
+        settingsCard.addView(text("SOCKS5 পোর্ট", 16f, Pal.text, bold = true))
+        settingsCard.addView(text("SSH টানেলের লোকাল প্রক্সি পোর্ট (1024–65535)", 12f, Pal.muted))
         val portInput = EditText(this).apply {
             setText(prefs.socksPort.toString())
             inputType = InputType.TYPE_CLASS_NUMBER
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#66739F"))
+            setTextColor(Pal.current.textColor)
+            setHintTextColor(Color.parseColor(Pal.faint))
         }
         settingsCard.addView(portInput)
         settingsCard.addView(space(8))
@@ -746,30 +996,59 @@ class MainActivity : Activity() {
         })
         settingsCard.addView(space(16))
 
-        settingsCard.addView(text("Custom DNS", 16f, "#FFFFFF", bold = true))
-        settingsCard.addView(text("ডিফল্ট DNS (সার্ভারভিত্তিক DNS থাকলে সেটাই আগে)", 12f, "#9AA7D9"))
+        settingsCard.addView(text("Custom DNS", 16f, Pal.text, bold = true))
+        settingsCard.addView(text("ডিফল্ট DNS (সার্ভারভিত্তিক DNS থাকলে সেটাই আগে)", 12f, Pal.muted))
         val dnsInput = EditText(this).apply {
             setText(prefs.customDns)
             hint = "যেমন 1.1.1.1"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#66739F"))
+            setTextColor(Pal.current.textColor)
+            setHintTextColor(Color.parseColor(Pal.faint))
         }
         settingsCard.addView(dnsInput)
         settingsCard.addView(space(8))
         settingsCard.addView(actionButton("DNS সেভ করুন", R.drawable.ic_check) {
-            prefs.customDns = dnsInput.text.toString()
-            Toast.makeText(this, "DNS সেভ হয়েছে", Toast.LENGTH_SHORT).show()
+            val dns = dnsInput.text.toString().trim()
+            if (dns.isNotEmpty() && !Logic.isValidHost(dns)) {
+                Toast.makeText(this, "DNS ঠিকমতো দিন (যেমন 1.1.1.1)", Toast.LENGTH_SHORT).show()
+            } else {
+                prefs.customDns = dns
+                Toast.makeText(this, "DNS সেভ হয়েছে", Toast.LENGTH_SHORT).show()
+            }
         })
         page.addView(settingsCard)
         page.addView(space(14))
 
         val coreCard = column(16).apply { background = card() }
-        coreCard.addView(text("প্রোটোকল কোর", 16f, "#FFFFFF", bold = true))
+        coreCard.addView(text("প্রোটোকল কোর", 16f, Pal.text, bold = true))
         coreCard.addView(space(6))
-        coreCard.addView(text("SSH — চালু (আসল টানেল + SOCKS5)", 14f, "#00E5C7"))
-        coreCard.addView(text("Trojan / VMess / VLESS / Shadowsocks — কনফিগ সেভ হয়, কোর শীঘ্রই", 14f, "#9AA7D9"))
-        coreCard.addView(text("SlowDNS / Payload / UDPGW — ফিল্ড সেভ হয়, কোর শীঘ্রই", 14f, "#9AA7D9"))
+        coreCard.addView(text("SSH — চালু (আসল টানেল + SOCKS5)", 14f, Pal.accent))
+        coreCard.addView(text("Trojan / VMess / VLESS / Shadowsocks — নেটিভ Xray কোরে চালু", 14f, Pal.accent))
+        coreCard.addView(text("SlowDNS / Payload / UDPGW — শুধু কনফিগ সেভ হয়, কানেক্ট হয় না", 14f, Pal.muted))
         page.addView(coreCard)
+        page.addView(space(14))
+
+        val diagCard = column(16).apply { background = card() }
+        diagCard.addView(text("ডায়াগনস্টিকস", 16f, Pal.text, bold = true))
+        diagCard.addView(text(
+            "বাছা সার্ভারের আসল পরীক্ষা: DNS, TCP, SSL/TLS, WebSocket, HTTP CONNECT, UDPGW, কোর।",
+            12f, Pal.muted))
+        diagCard.addView(space(8))
+        val diagResult = text("", 13f, Pal.soft)
+        diagCard.addView(actionButton("পরীক্ষা চালান", R.drawable.ic_shield) {
+            diagResult.text = "পরীক্ষা চলছে…"
+            val server = selectedServer()
+            Thread {
+                val checks = Diagnostics.run(server, prefs.connectTimeoutSec * 1000)
+                runOnUiThread {
+                    diagResult.text = checks.joinToString("\n") {
+                        (if (it.ok) "✓ " else "✗ ") + it.name + " — " + it.detail
+                    }
+                }
+            }.start()
+        })
+        diagCard.addView(space(8))
+        diagCard.addView(diagResult)
+        page.addView(diagCard)
         page.addView(space(14))
 
         page.addView(actionButton("আপডেট চেক করুন", R.drawable.ic_refresh) {
@@ -787,12 +1066,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, 0, 0)
         }
-        aboutTexts.addView(text("OrbiTunnel", 18f, "#FFFFFF", bold = true))
-        aboutTexts.addView(text("ভার্সন ${versionName()}", 13f, "#9AA7D9"))
+        aboutTexts.addView(text("OrbiTunnel", 18f, Pal.text, bold = true))
+        aboutTexts.addView(text("ভার্সন ${versionName()}", 13f, Pal.muted))
         aboutHead.addView(aboutTexts)
         about.addView(aboutHead)
         about.addView(space(10))
-        about.addView(text("Made by Nayon Ahamed (NayonCodeX)", 14f, "#DDE6FF", bold = true))
+        about.addView(text("Made by Nayon Ahamed (NayonCodeX)", 14f, Pal.soft, bold = true))
         about.addView(space(10))
         val links = row()
         links.addView(actionButton("GitHub", R.drawable.ic_globe) {
@@ -959,6 +1238,19 @@ class MainActivity : Activity() {
         renderHomeServer()
     }
 
+    /** Animated status dot pulse while connecting/connected. */
+    private fun pulseStatusDot() {
+        if (!::statusDot.isInitialized) return
+        val state = TunnelManager.status.state
+        if (state == TunnelState.CONNECTING || state == TunnelState.CONNECTED) {
+            pulseOn = !pulseOn
+            val scale = if (pulseOn) 1.45f else 1.0f
+            statusDot.animate().scaleX(scale).scaleY(scale).setDuration(420).start()
+        } else {
+            statusDot.scaleX = 1f; statusDot.scaleY = 1f
+        }
+    }
+
     private fun tickStats() {
         val status = TunnelManager.status
         if (status.state != TunnelState.CONNECTED) return
@@ -985,12 +1277,12 @@ class MainActivity : Activity() {
         hint: String = "", numeric: Boolean = false, password: Boolean = false,
         multiline: Boolean = false
     ): EditText {
-        parent.addView(text(label, 13f, "#9AA7D9", bold = true))
+        parent.addView(text(label, 13f, Pal.muted, bold = true))
         val input = EditText(this).apply {
             setText(value)
             this.hint = hint
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#66739F"))
+            setTextColor(Pal.current.textColor)
+            setHintTextColor(Color.parseColor(Pal.faint))
             inputType = when {
                 password -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 numeric -> InputType.TYPE_CLASS_NUMBER
@@ -1006,7 +1298,7 @@ class MainActivity : Activity() {
 
     private fun sectionTitle(parent: LinearLayout, title: String) {
         parent.addView(space(6))
-        parent.addView(text(title, 15f, "#00E5C7", bold = true))
+        parent.addView(text(title, 15f, Pal.accent, bold = true))
         parent.addView(space(6))
     }
 
@@ -1016,7 +1308,7 @@ class MainActivity : Activity() {
 
         sectionTitle(form, "মূল তথ্য")
         val nameInput = field(form, "নাম", existing?.name ?: "", "যেমন Singapore-1")
-        form.addView(text("প্রোটোকল", 13f, "#9AA7D9", bold = true))
+        form.addView(text("প্রোটোকল", 13f, Pal.muted, bold = true))
         val protocolSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
@@ -1053,7 +1345,7 @@ class MainActivity : Activity() {
         val publicKeyInput = field(form, "REALITY Public Key", existing?.publicKey ?: "")
         val shortIdInput = field(form, "REALITY Short ID", existing?.shortId ?: "")
 
-        sectionTitle(form, "SlowDNS")
+        sectionTitle(form, "SlowDNS (শুধু কনফিগ সেভ — কানেক্ট হয় না)")
         val slowNsInput = field(form, "SlowDNS NS (Nameserver)", existing?.slowDnsNs ?: "", "ns.example.com")
         val slowServerInput = field(form, "SlowDNS DNS সার্ভার", existing?.slowDnsServer ?: "", "8.8.8.8")
 
@@ -1063,6 +1355,20 @@ class MainActivity : Activity() {
             "GET http://[host]/ HTTP/1.1[crlf]Host: [host][crlf][crlf]",
             multiline = true
         )
+        form.addView(actionButton("Payload প্রিভিউ (পাঠানো হয় না)", R.drawable.ic_info) {
+            val result = Payload.preview(
+                payloadInput.text.toString(),
+                hostInput.text.toString().trim().ifBlank { "host" },
+                portInput.text.toString().toIntOrNull() ?: 443,
+                Protocol.values()[protocolSpinner.selectedItemPosition].label
+            )
+            AlertDialog.Builder(this)
+                .setTitle("Payload প্রিভিউ")
+                .setMessage(result.message + if (result.preview.isNotBlank()) "\n\n" + result.preview else "")
+                .setPositiveButton("ঠিক আছে", null)
+                .show()
+        })
+        form.addView(space(8))
         val proxyHostInput = field(form, "Proxy Host", existing?.proxyHost ?: "")
         val proxyPortInput = field(
             form, "Proxy Port",
@@ -1070,7 +1376,7 @@ class MainActivity : Activity() {
             "8080", numeric = true
         )
         val injectInput = field(
-            form, "Inject Method", existing?.injectMethod ?: "", "direct / proxy / ssl"
+            form, "Inject Method", existing?.injectMethod ?: "", "direct / ssl / http / websocket"
         )
 
         sectionTitle(form, "আরো")
@@ -1138,6 +1444,10 @@ class MainActivity : Activity() {
                     publicKey = publicKeyInput.text.toString().trim(),
                     shortId = shortIdInput.text.toString().trim(),
                     allowInsecure = existing?.allowInsecure ?: false,
+                    favorite = existing?.favorite ?: false,
+                    lastLatencyMs = existing?.lastLatencyMs ?: -1L,
+                    lastConnectedAt = existing?.lastConnectedAt ?: 0L,
+                    connectCount = existing?.connectCount ?: 0,
                     lockHash = when {
                         lockPassword.isNotEmpty() -> Logic.newLockHash(lockPassword)
                         existing != null -> servers.firstOrNull { it.id == existing.id }?.lockHash ?: ""
@@ -1183,7 +1493,7 @@ class MainActivity : Activity() {
                         val input = EditText(this).apply {
                             hint = "trojan:// vless:// vmess:// ss:// লিংক বা JSON পেস্ট করুন"
                             minLines = 4
-                            setTextColor(Color.WHITE)
+                            setTextColor(Pal.current.textColor)
                         }
                         AlertDialog.Builder(this)
                             .setTitle("পেস্ট করে ইমপোর্ট")
@@ -1331,201 +1641,5 @@ class MainActivity : Activity() {
         private const val REQ_IMPORT_FILE = 1002
         private const val REQ_EXPORT_FILE = 1003
         private const val REQ_NOTIFICATIONS = 1004
-    }
-}
-
-/** Big circular connect button with orbit ring (matches the design mockup). */
-class OrbitButton(context: Context) : View(context) {
-    private var state: TunnelState = TunnelState.DISCONNECTED
-    private var angle = 0f
-    private val handler = Handler(Looper.getMainLooper())
-    private val animator = object : Runnable {
-        override fun run() {
-            angle = (angle + 1.2f) % 360f
-            invalidate()
-            if (state == TunnelState.CONNECTING || state == TunnelState.CONNECTED) {
-                handler.postDelayed(this, 33)
-            }
-        }
-    }
-
-    fun setState(newState: TunnelState) {
-        val wasAnimating = state == TunnelState.CONNECTING || state == TunnelState.CONNECTED
-        state = newState
-        val shouldAnimate = newState == TunnelState.CONNECTING || newState == TunnelState.CONNECTED
-        if (shouldAnimate && !wasAnimating) handler.post(animator)
-        invalidate()
-    }
-
-    override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
-        handler.removeCallbacks(animator)
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val cx = width / 2f
-        val cy = height / 2f
-        val radius = minOf(width, height) / 2f - dp(26)
-
-        val accent = when (state) {
-            TunnelState.CONNECTED -> Color.parseColor("#00E5C7")
-            TunnelState.CONNECTING, TunnelState.DISCONNECTING -> Color.parseColor("#FFC857")
-            TunnelState.ERROR -> Color.parseColor("#FF7A90")
-            TunnelState.DISCONNECTED -> Color.parseColor("#3D4A8F")
-        }
-        val violet = Color.parseColor("#9B6BFF")
-
-        // glow
-        val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = dp(18).toFloat()
-            color = accent
-            alpha = 36
-        }
-        canvas.drawCircle(cx, cy, radius, glow)
-
-        // orbit ellipse (rotated)
-        val orbit = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = dp(2).toFloat()
-            color = violet
-            alpha = 170
-        }
-        canvas.save()
-        canvas.rotate(-22f, cx, cy)
-        canvas.drawOval(
-            RectF(cx - radius - dp(22), cy - radius * 0.42f, cx + radius + dp(22), cy + radius * 0.42f),
-            orbit
-        )
-        canvas.restore()
-
-        // satellite dots on the orbit
-        for ((offset, color) in listOf(0f to Color.parseColor("#00F0FF"), 180f to violet)) {
-            val t = Math.toRadians((angle + offset).toDouble())
-            val ex = (radius + dp(22)) * cos(t)
-            val ey = radius * 0.42 * sin(t)
-            val rot = Math.toRadians(-22.0)
-            val x = cx + (ex * cos(rot) - ey * sin(rot)).toFloat()
-            val y = cy + (ex * sin(rot) + ey * cos(rot)).toFloat()
-            val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
-            canvas.drawCircle(x, y, dp(8).toFloat(), dot)
-            dot.color = Color.WHITE
-            canvas.drawCircle(x, y, dp(3).toFloat(), dot)
-        }
-
-        // main ring (two arcs: teal + violet)
-        val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = dp(5).toFloat()
-            strokeCap = Paint.Cap.ROUND
-        }
-        val rect = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
-        ring.color = accent
-        canvas.drawArc(rect, -90f, 200f, false, ring)
-        ring.color = violet
-        canvas.drawArc(rect, 110f, 160f, false, ring)
-
-        // inner disc
-        val disc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0A1030")
-            alpha = 235
-        }
-        canvas.drawCircle(cx, cy, radius - dp(8), disc)
-
-        // power icon
-        val power = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = dp(5).toFloat()
-            strokeCap = Paint.Cap.ROUND
-            color = Color.WHITE
-        }
-        val pr = radius * 0.24f
-        val powerCy = cy - radius * 0.38f
-        canvas.drawArc(
-            RectF(cx - pr, powerCy - pr, cx + pr, powerCy + pr),
-            -55f, 290f, false, power
-        )
-        canvas.drawLine(cx, powerCy - pr - dp(8), cx, powerCy + dp(2), power)
-
-        // status text
-        val title = when (state) {
-            TunnelState.CONNECTED -> "CONNECTED"
-            TunnelState.CONNECTING -> "CONNECTING"
-            TunnelState.DISCONNECTING -> "STOPPING"
-            TunnelState.ERROR -> "ERROR"
-            TunnelState.DISCONNECTED -> "DISCONNECTED"
-        }
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = dp(21).toFloat()
-            typeface = Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText(title, cx, cy + radius * 0.16f, titlePaint)
-
-        val sub = when (state) {
-            TunnelState.CONNECTED -> "বন্ধ করতে ট্যাপ করুন"
-            TunnelState.CONNECTING -> "অপেক্ষা করুন…"
-            TunnelState.DISCONNECTING -> "বন্ধ হচ্ছে…"
-            TunnelState.ERROR -> "আবার চেষ্টা করতে ট্যাপ করুন"
-            TunnelState.DISCONNECTED -> "কানেক্ট করতে ট্যাপ করুন"
-        }
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#9AA7D9")
-            textSize = dp(14).toFloat()
-            textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText(sub, cx, cy + radius * 0.16f + dp(26), subPaint)
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-}
-
-/** Tiny sparkline for speed history. */
-class SparkView(context: Context, private val lineColor: Int) : View(context) {
-    private val points = ArrayDeque<Float>()
-
-    fun push(value: Float) {
-        points.addLast(value)
-        while (points.size > 30) points.removeFirst()
-        invalidate()
-    }
-
-    fun clear() {
-        points.clear()
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        if (points.size < 2) return
-        val max = (points.maxOrNull() ?: 1f).coerceAtLeast(1f)
-        val stepX = width.toFloat() / 29f
-        val path = Path()
-        points.forEachIndexed { index, value ->
-            val x = index * stepX
-            val y = height - (value / max) * (height - 6f) - 3f
-            if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = lineColor
-            alpha = 40
-            style = Paint.Style.FILL
-        }
-        val fillPath = Path(path).apply {
-            lineTo((points.size - 1) * stepX, height.toFloat())
-            lineTo(0f, height.toFloat())
-            close()
-        }
-        canvas.drawPath(fillPath, fill)
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = lineColor
-            style = Paint.Style.STROKE
-            strokeWidth = 3f
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-        }
-        canvas.drawPath(path, stroke)
     }
 }

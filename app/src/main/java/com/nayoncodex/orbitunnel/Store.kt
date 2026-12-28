@@ -79,6 +79,18 @@ class Prefs(context: Context) {
         get() = prefs.getString("custom_dns", "") ?: ""
         set(value) = prefs.edit().putString("custom_dns", value.trim()).apply()
 
+    var themeMode: String
+        get() = prefs.getString("theme_mode", "dark") ?: "dark"
+        set(value) = prefs.edit().putString("theme_mode", value).apply()
+
+    var connectTimeoutSec: Int
+        get() = prefs.getInt("connect_timeout_sec", 20).coerceIn(5, 60)
+        set(value) = prefs.edit().putInt("connect_timeout_sec", value.coerceIn(5, 60)).apply()
+
+    var secureScreen: Boolean
+        get() = prefs.getBoolean("secure_screen", false)
+        set(value) = prefs.edit().putBoolean("secure_screen", value).apply()
+
     var lastUpdateCheck: Long
         get() = prefs.getLong("last_update_check", 0L)
         set(value) = prefs.edit().putLong("last_update_check", value).apply()
@@ -117,7 +129,7 @@ object LogStore {
     @Synchronized
     fun add(message: String) {
         val stamp = timeFormat.format(Date())
-        lines.addLast("[$stamp] $message")
+        lines.addLast("[$stamp] ${Logic.redactSecrets(message)}")
         while (lines.size > MAX_LINES) lines.removeFirst()
         listeners.toList().forEach { it() }
     }
@@ -136,4 +148,19 @@ object LogStore {
 
     @Synchronized
     fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
+}
+
+/** Connection history (newest last, capped at 50). */
+class HistoryStore(context: Context) {
+    private val prefs = context.getSharedPreferences("orbitunnel_history", Context.MODE_PRIVATE)
+
+    fun load(): List<Logic.HistoryEntry> =
+        Logic.historyFromText(prefs.getString("entries", "") ?: "")
+
+    fun add(serverName: String, result: String) {
+        val entries = load() + Logic.HistoryEntry(System.currentTimeMillis(), serverName, result)
+        prefs.edit().putString("entries", Logic.historyToText(entries)).apply()
+    }
+
+    fun clear() = prefs.edit().remove("entries").apply()
 }

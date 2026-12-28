@@ -134,6 +134,58 @@ class LogicTest {
         assertNull(Logic.parseSocksTarget(byteArrayOf(9, 1, 2, 3), 0))
     }
 
+    @Test fun premiumValidation() {
+        assertNull(Logic.validate(sshServer().copy(customDns = "1.1.1.1")))
+        assertNotNull(Logic.validate(sshServer().copy(customDns = "not a dns!!")))
+        assertNotNull(Logic.validate(sshServer().copy(network = "carrier-pigeon")))
+        assertNotNull(Logic.validate(sshServer().copy(security = "magic")))
+        assertNotNull(Logic.validate(sshServer().copy(path = "no-slash")))
+        assertNotNull(Logic.validate(sshServer().copy(
+            protocol = Protocol.VLESS, username = "", security = "reality", publicKey = "")))
+        assertNull(Logic.validate(sshServer().copy(
+            protocol = Protocol.VLESS, username = "", security = "reality", publicKey = "KEY")))
+        assertNotNull(Logic.validate(sshServer().copy(
+            protocol = Protocol.SHADOWSOCKS, username = "", encryptionMethod = "rc4-weak")))
+        assertTrue(Logic.isValidHost("sg.example.com"))
+        assertTrue(Logic.isValidHost("1.2.3.4"))
+        assertFalse(Logic.isValidHost("999.1.1.1"))
+        assertFalse(Logic.isValidHost("https://x.com"))
+    }
+
+    @Test fun favoritesLatencyHistory() {
+        val a = sshServer().copy(id = "a", name = "B", lastLatencyMs = 50)
+        val b = sshServer().copy(id = "b", name = "A", favorite = true, lastLatencyMs = 900)
+        val c = sshServer().copy(id = "c", name = "C")
+        assertEquals(listOf("b", "a", "c"), Logic.sortServers(listOf(a, b, c)).map { it.id })
+        val roundtrip = Logic.serversFromJson(
+            Logic.serversToJson(listOf(b.copy(connectCount = 3, lastConnectedAt = 123L)), true))
+        assertTrue(roundtrip[0].favorite)
+        assertEquals(900L, roundtrip[0].lastLatencyMs)
+        assertEquals(3, roundtrip[0].connectCount)
+        val entries = listOf(Logic.HistoryEntry(1000L, "SG-1", "কানেক্ট হয়েছে"))
+        assertEquals(entries, Logic.historyFromText(Logic.historyToText(entries)))
+        assertEquals(3_000L, Logic.reconnectDelayMs(1))
+        assertEquals(6_000L, Logic.reconnectDelayMs(2))
+        assertEquals(30_000L, Logic.reconnectDelayMs(9))
+    }
+
+    @Test fun redactSecrets() {
+        val out = Logic.redactSecrets("link trojan://uuid@host:443#x password=hunter2 ok")
+        assertFalse(out.contains("uuid@host"))
+        assertFalse(out.contains("hunter2"))
+    }
+
+    @Test fun payloadPreview() {
+        val ok = Payload.preview(
+            "GET http://[host]/ HTTP/1.1[crlf]Host: [host_port][crlf][crlf]",
+            "sg.example.com", 443, "SSH")
+        assertTrue(ok.ok)
+        assertTrue(ok.preview.contains("sg.example.com:443"))
+        assertFalse(Payload.preview("GET [magic]", "h.com", 80, "SSH").ok)
+        assertFalse(Payload.preview("", "h.com", 80, "SSH").ok)
+        assertEquals("a\r\nb", Payload.expand("a[crlf]b", "h", 1, "SSH"))
+    }
+
     @Test fun formatting() {
         assertEquals("00:00:00", Logic.formatDuration(0))
         assertEquals("00:27:43", Logic.formatDuration(27 * 60_000L + 43_000L))
